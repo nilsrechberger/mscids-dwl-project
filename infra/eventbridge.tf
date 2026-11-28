@@ -34,6 +34,7 @@ resource "aws_iam_role_policy" "eventbridge_step_functions" {
         aws_sfn_state_machine.loader[0].arn,
         aws_sfn_state_machine.istdaten_sync[0].arn,
         aws_sfn_state_machine.silver_istdaten[0].arn,
+        aws_sfn_state_machine.silver_weather[0].arn,
       ]
     }]
   })

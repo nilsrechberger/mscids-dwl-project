@@ -112,3 +112,60 @@ resource "aws_athena_workgroup" "main" {
     }
   }
 }
+
+# Raw municipality weather: one JSON object per batch file (request points and
+# the Open-Meteo responses in the same order). Run folders also hold manifests;
+# queries select the batch files of one run with "$path" LIKE
+# '.../run=<run_id>/part%.json'. Daily runs cover dt, backfill runs a month
+# starting at dt (end_date in the manifest).
+locals {
+  municipality_weather_raw_prefix = "s3://${aws_s3_bucket.data_lake.bucket}/raw/municipality_weather/"
+}
+
+resource "aws_glue_catalog_table" "municipality_weather_raw" {
+  database_name = aws_glue_catalog_database.raw.name
+  name          = "municipality_weather"
+  description   = "Raw Open-Meteo batches per weather run. Filter on \"$path\" for the part files of one run."
+  table_type    = "EXTERNAL_TABLE"
+
+  parameters = {
+    "classification"              = "json"
+    "projection.enabled"          = "true"
+    "projection.dt.type"          = "date"
+    "projection.dt.format"        = "yyyy-MM-dd"
+    "projection.dt.range"         = "2024-01-01,NOW"
+    "projection.dt.interval"      = "1"
+    "projection.dt.interval.unit" = "DAYS"
+    "storage.location.template"   = "${local.municipality_weather_raw_prefix}dt=$${dt}/"
+  }
+
+  partition_keys {
+    name    = "dt"
+    type    = "string"
+    comment = "First observation day of the run as yyyy-MM-dd"
+  }
+
+  storage_descriptor {
+    location      = local.municipality_weather_raw_prefix
+    input_format  = "org.apache.hadoop.mapred.TextInputFormat"
+    output_format = "org.apache.hadoop.hive.ql.io.HiveIgnoreKeyTextOutputFormat"
+
+    ser_de_info {
+      name                  = "municipality-weather-json"
+      serialization_library = "org.openx.data.jsonserde.JsonSerDe"
+      parameters = {
+        # manifests in the run folders are not batches
+        "ignore.malformed.json" = "true"
+      }
+    }
+
+    columns {
+      name = "request"
+      type = "struct<start_date:string,end_date:string,hourly:array<string>,points:array<struct<gdenr:string,gdename:string,latitude:string,longitude:string>>>"
+    }
+    columns {
+      name = "response"
+      type = "array<struct<latitude:double,longitude:double,elevation:double,utc_offset_seconds:int,timezone:string,hourly:struct<time:array<string>,temperature_2m:array<double>,precipitation:array<double>,rain:array<double>,snowfall:array<double>,wind_speed_10m:array<double>,weather_code:array<int>>>>"
+    }
+  }
+}

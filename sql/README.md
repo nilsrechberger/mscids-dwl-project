@@ -5,8 +5,10 @@ Queries on the data lake through the Glue Data Catalog and Athena. The catalog a
 | Resource | Name |
 |---|---|
 | Glue database (raw layer) | `mscids_dwl_<environment>_raw` |
+| Raw weather table | `municipality_weather` (one JSON object per batch file: request points and Open-Meteo responses; partition `dt` via partition projection) |
 | Raw Ist-Daten table | `istdaten_v2` (all columns `string`, partition `dt` via partition projection) |
 | Glue database (Silver layer) | `mscids_dwl_<environment>_silver` |
+| Silver weather table | `weather_hourly` (Iceberg, Parquet, partitioned by `month(observation_date)`; created by the Lambda) |
 | Silver Ist-Daten table | `istdaten` (Iceberg, Parquet, partitioned by `day(operating_date)`; created by the Lambda, see below) |
 | Silver stop reference | `service_points` (TSV, one row per validity period of an atlas service point, written by the `service_points` load) |
 | Athena workgroup | `mscids-dwl-<environment>` (results in `s3://<bucket>/athena-results/`, expire after 30 days, at most 50 GB scanned per query) |
@@ -30,6 +32,7 @@ Always restrict `dt`. One day of Ist-Daten scans about 0.7 GB (about 0.004 USD),
 
 - [`exploration/istdaten_v2.sql`](exploration/istdaten_v2.sql): first look at the raw data (files per day, sample rows, volume, status mix, delay distribution, punctuality by means of transport).
 - [`silver/istdaten_checks.sql`](silver/istdaten_checks.sql): checks and example analyses on `silver.istdaten`, plus the Iceberg maintenance statements.
+- [`silver/weather_checks.sql`](silver/weather_checks.sql): coverage, hours per day, value ranges, municipality numbers without a weather point and an example join of arrivals with the weather.
 - [`silver/stop_municipality.sql`](silver/stop_municipality.sql): stop -> municipality mapping, coverage checks and an example delay aggregation per municipality.
 
 ## Silver Ist-Daten
@@ -41,3 +44,9 @@ The statements are templates in [`src/silver/sql/`](../src/silver/sql) and run i
 ## Stop -> municipality
 
 `silver.service_points` comes from the atlas export `service-point-v2` (full CSV, updated daily, no key). It holds every validity period of each service point, so the newest export maps Ist-Daten of any day. Ist-Daten join on the 7-digit BPUIC (`istdaten.stop_id_bpuic = service_points.number`) and the version valid on the operating day (`operating_date BETWEEN valid_from AND valid_to`); `is_latest_version` is the fallback for stops without a matching period. `municipality_gdenr` is the BFS number (`fsoNumber`) of that version. Records with status `REVOKED` are dropped. After municipality mergers an older version can carry a former BFS number, while the weather points use the current snapshot; check this before joining weather (query 2 in the file).
+
+## Silver weather
+
+`silver.weather_hourly` holds one row per weather point (BFS municipality, point snapshot `points-v1`) and hour: temperature (°C), precipitation, rain (mm), snowfall (cm), wind speed at 10 m (km/h) and the WMO weather code, plus the point's name, coordinates and elevation. Times are Swiss local time without a time zone (Open-Meteo `timezone=Europe/Berlin`, same offsets), like the Ist-Daten, so arrivals join on `observation_time = date_trunc('hour', scheduled_arrival)` and the stop's `gdenr`.
+
+The Lambda (`src/silver/weather.py`) builds one raw run at a time: a daily run covers one day, a backfill run one month starting at `dt`. It deletes the run's date range, inserts it again from the run's batch files (`"$path" LIKE '.../run=<run_id>/part%.json'`; `zip` pairs the request points with the responses, `UNNEST` walks the hourly arrays) and checks that every point of the run and every day of the range arrived. The marker `silver/_state/weather_hourly/run=<run_id>/manifest=<etag>.json` records the build; a run that is loaded again gets a new manifest ETag and is rebuilt. Runs are built one at a time, oldest manifest first, so where two runs cover the same day the later load wins.
