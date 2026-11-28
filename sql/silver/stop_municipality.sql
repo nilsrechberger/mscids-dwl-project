@@ -1,7 +1,14 @@
 -- Stop -> municipality mapping (database mscids_dwl_<environment>_silver).
 -- service_points is the atlas export, one row per validity period of a
--- service point (TSV, rewritten by the service_points load). Ist-Daten stops
--- join on the 7-digit BPUIC: istdaten.stop_id_bpuic = service_points.number.
+-- service point (TSV, rewritten by the service_points load).
+--
+-- Ist-Daten BPUIC has 7 digits (stop) or 9 digits (stop + 2-digit platform/
+-- edge, e.g. 859106701 = stop 8591067, edge 01); both forms occur in every
+-- month since 2025-08. The stop number is the first 7 digits:
+--   substr(istdaten.stop_id_bpuic, 1, 7) = service_points.number
+-- Checked on 2026-11-24: 2,550,625 of 2,550,627 Swiss events (prefix 85)
+-- get a municipality; the rest are stops abroad without a BFS number.
+-- stop_id_sloid (from 2025-10) matches on its first four parts as well.
 -- Run each statement on its own.
 
 
@@ -37,23 +44,24 @@ WITH events AS (
     WHERE operating_date BETWEEN DATE '2026-11-01' AND DATE '2026-11-07'
 )
 SELECT count(*) AS stop_events,
+       count_if(substr(e.stop_id_bpuic, 1, 2) = '85') AS swiss_events,
        count(v.number) AS matched_by_validity,
        count(coalesce(v.municipality_gdenr, l.municipality_gdenr)) AS with_municipality,
        round(100.0 * count(coalesce(v.municipality_gdenr, l.municipality_gdenr))
              / count(*), 2) AS pct_with_municipality
 FROM events e
 LEFT JOIN service_points v
-  ON v.number = e.stop_id_bpuic
+  ON v.number = substr(e.stop_id_bpuic, 1, 7)
  AND e.operating_date BETWEEN v.valid_from AND v.valid_to
 LEFT JOIN service_points l
-  ON l.number = e.stop_id_bpuic
+  ON l.number = substr(e.stop_id_bpuic, 1, 7)
  AND l.is_latest_version;
 
 
 -- 4) Unmatched stops with the most events (candidates for a closer look).
 SELECT e.stop_id_bpuic, arbitrary(e.stop_name) AS stop_name, count(*) AS events
 FROM istdaten e
-LEFT JOIN service_points sp ON sp.number = e.stop_id_bpuic
+LEFT JOIN service_points sp ON sp.number = substr(e.stop_id_bpuic, 1, 7)
 WHERE e.operating_date BETWEEN DATE '2026-11-01' AND DATE '2026-11-07'
   AND sp.number IS NULL
 GROUP BY e.stop_id_bpuic
@@ -71,10 +79,10 @@ SELECT coalesce(v.municipality_gdenr, l.municipality_gdenr) AS gdenr,
            AS avg_arrival_delay_seconds
 FROM istdaten e
 LEFT JOIN service_points v
-  ON v.number = e.stop_id_bpuic
+  ON v.number = substr(e.stop_id_bpuic, 1, 7)
  AND e.operating_date BETWEEN v.valid_from AND v.valid_to
 LEFT JOIN service_points l
-  ON l.number = e.stop_id_bpuic
+  ON l.number = substr(e.stop_id_bpuic, 1, 7)
  AND l.is_latest_version
 WHERE e.operating_date BETWEEN DATE '2026-10-01' AND DATE '2026-10-31'
 GROUP BY 1
