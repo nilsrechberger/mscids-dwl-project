@@ -149,6 +149,12 @@ variable "silver_schedule_expression" {
   default     = "cron(0 8 * * ? *)"
 }
 
+variable "silver_weather_schedule_expression" {
+  description = "UTC EventBridge schedule for the daily Silver weather build; after the weather load and the Silver Ist-Daten build."
+  type        = string
+  default     = "cron(30 8 * * ? *)"
+}
+
 variable "service_points_schedule_expression" {
   description = "UTC EventBridge schedule for the atlas service point load (stop to municipality reference)."
   type        = string

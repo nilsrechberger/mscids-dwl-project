@@ -76,3 +76,13 @@ def first_value(query_execution_id: str) -> str | None:
         return None
     data = rows[1].get("Data", [])
     return data[0].get("VarCharValue") if data else None
+
+
+def first_row(query_execution_id: str) -> list[str | None]:
+    """All columns of the first data row of a finished SELECT (empty if none)."""
+    rows = boto3.client("athena").get_query_results(
+        QueryExecutionId=query_execution_id, MaxResults=2
+    )["ResultSet"]["Rows"]
+    if len(rows) < 2:
+        return []
+    return [cell.get("VarCharValue") for cell in rows[1].get("Data", [])]

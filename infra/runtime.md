@@ -98,6 +98,15 @@ The `silver-istdaten` state machine keeps the Iceberg table `mscids_dwl_<environ
 
 A daily EventBridge rule (`silver_schedule_expression`, default 08:00 UTC, after the 06:00 sync) starts it with `{}`. Manual input: `{"since": "2025-08-01", "until": "2025-08-31", "max_days": 5}`; `{"force": true, ...}` rebuilds days that are up to date, for example after a change of the SQL. One day scans about 0.6 GB of CSV (about 0.003 USD); the first build of all days about 290 GB (about 1.50 USD).
 
+## Silver weather build
+
+The `silver-weather` state machine keeps the Iceberg table `mscids_dwl_<environment>_silver.weather_hourly` in line with the raw weather runs (see [sql/README.md](../sql/README.md)):
+
+1. `PlanRuns` (`action = plan_silver_weather`) lists the completed runs under `raw/municipality_weather/` (final `manifest.json`) whose manifest ETag has no build marker yet, oldest manifest first. Runs that are not `completed` are skipped and counted as `incomplete`. It creates the table on first use.
+2. `BuildRuns` rebuilds each run (`action = build_silver_weather` with `dt` and `run_id`), one at a time: delete the old marker, `DELETE` the run's date range, `INSERT` it from the batch files, check points and days against the raw run, write the new marker.
+
+A daily EventBridge rule (`silver_weather_schedule_expression`, default 08:30 UTC, after the weather load at 06:00 and the Silver Ist-Daten build at 08:00) starts it with `{}`; backfill months loaded in the afternoon are built the next morning. Manual input: `{"since": "2025-08-01", "until": "2025-08-31"}` (on `dt`), `{"max_runs": 1}`, or `{"force": true}` to rebuild after an SQL change. A month run scans about 70 MB of JSON, so the whole history costs well below 0.01 USD.
+
 ## Stop reference (service points)
 
 A weekly EventBridge rule (`service_points_schedule_expression`, default Monday 05:00 UTC) invokes the Lambda with `{"source": "service_points"}`. It downloads the atlas full export (about 65 MB, public, no key) and, if the MD5 changed, stores it under `raw/service_points/` and rewrites `silver/service_points/service_points.tsv`, which the Glue table `mscids_dwl_<environment>_silver.service_points` reads. Unchanged content returns `{"status": "unchanged"}`. Manual run: `aws lambda invoke` with `{"source": "service_points"}` (add `"force": true` to reload). Mapping queries: [sql/silver/stop_municipality.sql](../sql/silver/stop_municipality.sql).

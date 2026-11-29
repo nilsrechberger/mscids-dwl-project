@@ -28,6 +28,8 @@ from src.log import setup_logging
 from src.sources import ALL_SOURCES, require_source
 from src.silver.istdaten import build_day as build_silver_istdaten_day
 from src.silver.istdaten import plan_silver_istdaten
+from src.silver.weather import build_run as build_silver_weather_run
+from src.silver.weather import plan_silver_weather
 from src.service_points_sync import load_service_points
 from src.weather_backfill import plan_weather_backfill
 from src.istdaten_sync import (
@@ -308,6 +310,10 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     ``since``, ``until``, ``max_days``, ``force``) lists the days whose Silver
     data is missing or out of date; ``action=build_silver_istdaten`` with
     ``operating_day`` rebuilds one day with Athena.
+    ``action=plan_silver_weather`` (optional ``input`` with ``since``,
+    ``until``, ``max_runs``, ``force``) lists the weather runs to build;
+    ``action=build_silver_weather`` with ``dt`` and ``run_id`` rebuilds the
+    date range of one run.
     """
     logging.getLogger().setLevel(logging.INFO)
     if event.get("action") == "plan_istdaten_sync":
@@ -343,6 +349,22 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
             max_days=int(silver_max_days) if silver_max_days is not None else None,
             force=bool(silver_options.get("force", False)),
         )
+    if event.get("action") == "plan_silver_weather":
+        weather_options = event.get("input") or {}
+        if not isinstance(weather_options, dict):
+            raise ValueError("plan_silver_weather 'input' must be an object")
+        weather_max_runs = weather_options.get("max_runs")
+        return plan_silver_weather(
+            since=weather_options.get("since"),
+            until=weather_options.get("until"),
+            max_runs=int(weather_max_runs) if weather_max_runs is not None else None,
+            force=bool(weather_options.get("force", False)),
+        )
+    if event.get("action") == "build_silver_weather":
+        weather_dt, weather_run_id = event.get("dt"), event.get("run_id")
+        if not isinstance(weather_dt, str) or not isinstance(weather_run_id, str):
+            raise ValueError("build_silver_weather needs 'dt' and 'run_id'")
+        return build_silver_weather_run(weather_dt, weather_run_id)
     if event.get("action") == "build_silver_istdaten":
         silver_day = event.get("operating_day")
         if not isinstance(silver_day, str):

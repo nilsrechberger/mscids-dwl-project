@@ -78,6 +78,11 @@ output "glue_silver_database_name" {
   value       = aws_glue_catalog_database.silver.name
 }
 
+output "silver_weather_state_machine_arn" {
+  description = "ARN of the Silver weather build state machine, or null before the first image deployment."
+  value       = try(aws_sfn_state_machine.silver_weather[0].arn, null)
+}
+
 output "silver_istdaten_state_machine_arn" {
   description = "ARN of the Silver Ist-Daten build state machine, or null before the first image deployment."
   value       = try(aws_sfn_state_machine.silver_istdaten[0].arn, null)
