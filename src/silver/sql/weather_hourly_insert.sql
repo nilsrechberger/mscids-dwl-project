@@ -1,6 +1,7 @@
 -- Flatten one raw municipality_weather run into silver.weather_hourly.
 -- Every raw batch file holds the request points and the Open-Meteo responses
--- in the same order; zip pairs them, the second UNNEST walks the hourly arrays.
+-- in the same order; UNNEST over both arrays pairs them by position (Athena
+-- does not expand the rows of zip()), the second UNNEST walks the hourly arrays.
 -- Placeholders (names in curly braces) are filled by src/silver/weather.py.
 INSERT INTO {silver_db}.weather_hourly
 SELECT
@@ -19,7 +20,7 @@ SELECT
   h.weather_code                              AS weather_code,
   '{source_run_id}'                           AS source_run_id
 FROM {raw_db}.municipality_weather w
-CROSS JOIN UNNEST(zip(w.request.points, w.response)) AS z (p, r)
+CROSS JOIN UNNEST(w.request.points, w.response) AS z (p, r)
 CROSS JOIN UNNEST(
   transform(r.hourly."time", t -> date_parse(t, '%Y-%m-%dT%H:%i')),
   r.hourly.temperature_2m,
