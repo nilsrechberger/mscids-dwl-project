@@ -3,8 +3,11 @@
 A raw ``municipality_weather`` run holds hourly Open-Meteo data for every
 weather point: a daily run one day (``dt=<day>``), a backfill run one calendar
 month (``dt=<first day>``, ``end_date`` in the manifest). A build deletes the
-run's date range from ``silver.weather_hourly`` and inserts it again from the
-run's batch files, so it can be repeated. The run's manifest ETag is kept in
+run's hours from ``silver.weather_hourly`` (by run ID and by the UTC hours it
+covers) and inserts them again from the run's batch files, so it can be
+repeated. Open-Meteo writes all timestamps of a response with the UTC offset
+valid at request time; the build converts them to UTC and then to Swiss local
+time (see ``sql/weather_hourly_source.sql``). The run's manifest ETag is kept in
 the marker ``silver/_state/weather_hourly/run=<run_id>/manifest=<etag>.json``;
 a run that was loaded again (new manifest) is rebuilt. Runs are built one at
 a time, oldest manifest first, so if two runs cover the same day the one loaded
@@ -35,6 +38,9 @@ _RAW_MANIFEST = re.compile(
     r"^raw/municipality_weather/dt=(\d{4}-\d{2}-\d{2})/run=([A-Za-z0-9._-]+)"
     r"/manifest\.json$"
 )
+_TIMESTAMP = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d{1,6})?$")
+# Columns added after the first deployment; an older table must be dropped.
+REQUIRED_COLUMNS = {"observation_time_utc"}
 _MARKER = re.compile(
     r"^silver/_state/weather_hourly/run=([A-Za-z0-9._-]+)/manifest=([0-9a-f-]+)\.json$"
 )
@@ -81,18 +87,27 @@ def _read_manifest(key: str) -> tuple[dict[str, Any], str]:
 
 
 def ensure_table() -> None:
-    """Create the Iceberg table if it does not exist yet."""
+    """Create the Iceberg table if needed and check that its schema is current."""
+    silver_db = _database(config.GLUE_SILVER_DATABASE, "GLUE_SILVER_DATABASE")
     run_query(
         render_sql(
             "weather_hourly_create.sql",
             {
-                "silver_db": _database(
-                    config.GLUE_SILVER_DATABASE, "GLUE_SILVER_DATABASE"
-                ),
+                "silver_db": silver_db,
                 "silver_location": f"s3://{_bucket()}/{SILVER_PREFIX}",
             },
         )
     )
+    table = boto3.client("glue").get_table(
+        DatabaseName=silver_db, Name="weather_hourly"
+    )
+    columns = {c["Name"] for c in table["Table"]["StorageDescriptor"]["Columns"]}
+    missing = sorted(REQUIRED_COLUMNS - columns)
+    if missing:
+        raise RuntimeError(
+            f"{silver_db}.weather_hourly misses {missing}: drop the table "
+            '(DROP TABLE in Athena) and rebuild with {"force": true}'
+        )
 
 
 def plan_silver_weather(
@@ -151,14 +166,14 @@ def plan_silver_weather(
 
 def build_run(dt: str, run_id: str) -> dict[str, Any]:
     """
-    Rebuild the date range of one raw weather run in silver.weather_hourly
+    Rebuild the hours of one raw weather run in silver.weather_hourly
 
     Args:
         dt: The run's ``dt`` partition (first day), YYYY-MM-DD
         run_id: The run ID
 
     Returns:
-        dict[str, Any]: Date range, row and point counts and scanned bytes
+        dict[str, Any]: UTC range, row and point counts and scanned bytes
     """
     date.fromisoformat(dt)
     if not RUN_ID_PATTERN.fullmatch(run_id):
@@ -175,70 +190,67 @@ def build_run(dt: str, run_id: str) -> dict[str, Any]:
     if start_date.isoformat() != dt or end_date < start_date:
         raise ValueError(f"Unexpected date range in {run_id}: {start_date}..{end_date}")
 
+    source = render_sql(
+        "weather_hourly_source.sql",
+        {
+            "raw_db": raw_db,
+            "dt": dt,
+            "source_prefix": f"s3://{bucket}/{run_prefix}",
+            "source_run_id": run_id,
+        },
+    )
+
+    # What the raw run holds: rows, points and the UTC hours it covers.
+    raw_stats = run_query(
+        "SELECT count(*), count(DISTINCT gdenr), count_if(observation_time_utc IS NULL), "
+        "CAST(min(observation_time_utc) AS varchar), "
+        "CAST(max(observation_time_utc) AS varchar) "
+        f"FROM ({source}) AS source"
+    )
+    values = first_row(raw_stats["query_execution_id"])
+    raw_rows, raw_points, missing_times = (int(value or 0) for value in values[:3])
+    first_utc, last_utc = (values + [None, None])[3:5]
+    if raw_rows == 0 or missing_times or not first_utc or not last_utc:
+        raise RuntimeError(
+            f"{run_id}: raw run has {raw_rows} rows, {missing_times} without a time"
+        )
+    if not _TIMESTAMP.match(first_utc) or not _TIMESTAMP.match(last_utc):
+        raise ValueError(f"{run_id}: unexpected UTC range {first_utc}..{last_utc}")
+
     # Drop the old markers first: a half-done rebuild then counts as not built.
     s3 = boto3.client("s3")
     for obj in _list_keys(f"{STATE_PREFIX}run={run_id}/"):
         s3.delete_object(Bucket=bucket, Key=obj["Key"])
 
-    date_filter = f"observation_date BETWEEN DATE '{start_date}' AND DATE '{end_date}'"
-    source_filter = (
-        f"dt = '{dt}' AND \"$path\" LIKE 's3://{bucket}/{run_prefix}part%.json'"
+    # Replace this run's rows and any other run's rows for the same hours, so
+    # the run loaded last wins where two runs overlap.
+    delete = run_query(
+        f"DELETE FROM {silver_db}.weather_hourly "
+        f"WHERE source_run_id = '{run_id}' OR observation_time_utc "
+        f"BETWEEN TIMESTAMP '{first_utc}' AND TIMESTAMP '{last_utc}'"
     )
-    queries = [
-        run_query(f"DELETE FROM {silver_db}.weather_hourly WHERE {date_filter}"),
-        run_query(
-            render_sql(
-                "weather_hourly_insert.sql",
-                {
-                    "silver_db": silver_db,
-                    "raw_db": raw_db,
-                    "dt": dt,
-                    "source_prefix": f"s3://{bucket}/{run_prefix}",
-                    "start_date": start_date.isoformat(),
-                    "end_date": end_date.isoformat(),
-                    "source_run_id": run_id,
-                },
-            )
-        ),
-    ]
-    raw_count = run_query(
-        f"SELECT sum(cardinality(request.points)) "
-        f"FROM {raw_db}.municipality_weather WHERE {source_filter}"
+    insert = run_query(f"INSERT INTO {silver_db}.weather_hourly {source}")
+    silver_stats = run_query(
+        f"SELECT count(*), count(DISTINCT gdenr) FROM {silver_db}.weather_hourly "
+        f"WHERE source_run_id = '{run_id}'"
     )
-    silver_count = run_query(
-        f"SELECT count(*), count(DISTINCT gdenr), count(DISTINCT observation_time), "
-        f"CAST(min(observation_date) AS varchar), CAST(max(observation_date) AS varchar) "
-        f"FROM {silver_db}.weather_hourly WHERE {date_filter}"
-    )
-    queries += [raw_count, silver_count]
-    points = int((first_row(raw_count["query_execution_id"]) or ["0"])[0] or 0)
-    values = first_row(silver_count["query_execution_id"])
-    rows, gdenrs, hours = (int(value or 0) for value in values[:3])
-    first_day, last_day = values[3], values[4]
-
-    # Every point of the run must be in Silver for the whole date range.
-    if rows == 0 or gdenrs != points:
+    values = first_row(silver_stats["query_execution_id"])
+    rows, points = (int(value or 0) for value in (values + ["0", "0"])[:2])
+    if rows != raw_rows or points != raw_points:
         raise RuntimeError(
-            f"{run_id}: {gdenrs} points with {rows} rows in Silver, {points} in raw"
-        )
-    if first_day != start_date.isoformat() or last_day != end_date.isoformat():
-        raise RuntimeError(
-            f"{run_id}: Silver covers {first_day}..{last_day}, "
-            f"expected {start_date}..{end_date}"
-        )
-    if rows != gdenrs * hours:
-        # Not fatal: a point may miss hours, or a DST day repeats a local hour.
-        logger.warning(
-            "%s: %d rows for %d points x %d hours", run_id, rows, gdenrs, hours
+            f"{run_id}: Silver has {rows} rows for {points} points, "
+            f"raw has {raw_rows} rows for {raw_points} points"
         )
 
+    queries = [raw_stats, delete, insert, silver_stats]
     result = {
         "run_id": run_id,
         "start_date": start_date.isoformat(),
         "end_date": end_date.isoformat(),
+        "first_hour_utc": first_utc,
+        "last_hour_utc": last_utc,
         "rows": rows,
-        "points": gdenrs,
-        "hours": hours,
+        "points": points,
         "manifest_etag": etag,
         "data_scanned_bytes": sum(q["data_scanned_bytes"] for q in queries),
         "query_execution_ids": [q["query_execution_id"] for q in queries],
