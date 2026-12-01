@@ -1,6 +1,7 @@
 """Tests for the Silver weather build (Athena and S3 are mocked)."""
 
 import json
+import re
 from datetime import datetime, timezone
 from typing import Any
 from unittest.mock import MagicMock, patch
@@ -9,7 +10,7 @@ import pytest
 
 from src.run import handler
 from src.silver.istdaten import render_sql
-from src.silver.weather import build_run, plan_silver_weather
+from src.silver.weather import build_run, ensure_table, plan_silver_weather
 
 BUCKET = "mscids-dwl-data-test-123"
 DAILY = "municipality-weather-2026-11-21-points-v1"
@@ -125,28 +126,42 @@ def test_plan_lists_new_and_reloaded_runs_oldest_first(env: Any) -> None:
     assert ensure.call_count == 4
 
 
-def test_insert_sql_reads_only_the_runs_batch_files(env: Any) -> None:
+def test_source_sql_converts_open_meteo_times_via_utc(env: Any) -> None:
     sql = render_sql(
-        "weather_hourly_insert.sql",
+        "weather_hourly_source.sql",
         {
-            "silver_db": "mscids_dwl_test_silver",
             "raw_db": "mscids_dwl_test_raw",
             "dt": "2025-08-01",
             "source_prefix": f"s3://{BUCKET}/raw/municipality_weather/dt=2025-08-01/run={MONTH}/",
-            "start_date": "2025-08-01",
-            "end_date": "2025-08-31",
             "source_run_id": MONTH,
         },
     )
 
-    assert "{" not in sql.replace("{}", "")
+    assert "{" not in sql
     assert (
         f"LIKE 's3://{BUCKET}/raw/municipality_weather/dt=2025-08-01/run={MONTH}/part%.json'"
         in sql
     )
-    assert "BETWEEN DATE '2025-08-01' AND DATE '2025-08-31'" in sql
-    assert "date_parse(t, '%Y-%m-%dT%H:%i')" in sql
-    assert "INSERT INTO mscids_dwl_test_silver.weather_hourly" in sql
+    assert "date_add(\n      'second', -utc_offset_seconds," in sql
+    assert "AT TIME ZONE 'Europe/Zurich'" in sql
+    assert "timezone_hour(time_zurich) * 60" in sql
+    assert sql.index("AS observation_date") < sql.index("AS observation_time_utc")
+
+
+def test_create_sql_column_order_matches_source(env: Any) -> None:
+    create = render_sql(
+        "weather_hourly_create.sql",
+        {"silver_db": "s", "silver_location": "s3://b/silver/weather_hourly/"},
+    )
+    source = render_sql(
+        "weather_hourly_source.sql",
+        {"raw_db": "r", "dt": "2025-08-01", "source_prefix": "x", "source_run_id": "y"},
+    )
+    table_columns = re.findall(r"^  ([a-z0-9_]+)\s+[a-z]+,?$", create, re.MULTILINE)
+    final_select = source[source.rindex("SELECT") :]
+    selected = re.findall(r"AS ([a-z0-9_]+),?$", final_select, re.MULTILINE)
+    assert table_columns == selected
+    assert "observation_time_utc" in table_columns
 
 
 def athena(rows: list[list[str]]) -> tuple[MagicMock, MagicMock]:
@@ -170,19 +185,32 @@ def run_build(rows: list[list[str]], run: str = MONTH, dt: str = "2025-08-01") -
         return build_run(dt, run), client, queries
 
 
-def test_build_month_run_writes_marker_with_manifest_etag(env: Any) -> None:
-    result, client, queries = run_build(
-        [["2071"], ["1540824", "2071", "744", "2025-08-01", "2025-08-31"]]
-    )
+RAW_AUGUST = [
+    "1540824",
+    "2071",
+    "0",
+    "2025-07-31 23:00:00.000",
+    "2025-08-31 22:00:00.000",
+]
+
+
+def test_build_month_run_replaces_its_utc_hours(env: Any) -> None:
+    result, client, queries = run_build([RAW_AUGUST, ["1540824", "2071"]])
 
     statements = [call.args[0] for call in queries.call_args_list]
-    assert statements[0] == (
-        "DELETE FROM mscids_dwl_test_silver.weather_hourly WHERE observation_date "
-        "BETWEEN DATE '2025-08-01' AND DATE '2025-08-31'"
+    assert f"run={MONTH}/part%.json" in statements[0]
+    assert statements[1] == (
+        "DELETE FROM mscids_dwl_test_silver.weather_hourly "
+        f"WHERE source_run_id = '{MONTH}' OR observation_time_utc "
+        "BETWEEN TIMESTAMP '2025-07-31 23:00:00.000' "
+        "AND TIMESTAMP '2025-08-31 22:00:00.000'"
     )
-    assert statements[1].startswith("INSERT INTO mscids_dwl_test_silver.weather_hourly")
-    assert f"run={MONTH}/part%.json" in statements[2]
+    assert statements[2].startswith(
+        "INSERT INTO mscids_dwl_test_silver.weather_hourly WITH hourly AS"
+    )
+    assert statements[3].endswith(f"WHERE source_run_id = '{MONTH}'")
     assert result["rows"] == 1540824 and result["points"] == 2071
+    assert result["first_hour_utc"] == "2025-07-31 23:00:00.000"
     assert result["data_scanned_bytes"] == 40
     marker = client.put_object.call_args.kwargs
     assert (
@@ -190,19 +218,32 @@ def test_build_month_run_writes_marker_with_manifest_etag(env: Any) -> None:
     )
 
 
-def test_build_fails_when_points_are_missing(env: Any) -> None:
-    with pytest.raises(RuntimeError, match="2021 points"):
-        run_build([["2071"], ["1503624", "2021", "744", "2025-08-01", "2025-08-31"]])
+def test_build_fails_when_silver_misses_rows(env: Any) -> None:
+    with pytest.raises(RuntimeError, match="Silver has 1503624 rows for 2021 points"):
+        run_build([RAW_AUGUST, ["1503624", "2021"]])
 
 
-def test_build_fails_when_days_are_missing(env: Any) -> None:
-    with pytest.raises(RuntimeError, match="covers 2025-08-01..2025-08-30"):
-        run_build([["2071"], ["1491120", "2071", "720", "2025-08-01", "2025-08-30"]])
+def test_build_fails_on_hours_without_time(env: Any) -> None:
+    raw = RAW_AUGUST[:2] + ["24"] + RAW_AUGUST[3:]
+    with pytest.raises(RuntimeError, match="24 without a time"):
+        run_build([raw])
 
 
 def test_build_rejects_incomplete_run(env: Any) -> None:
     with pytest.raises(RuntimeError, match="not completed"):
         run_build([], run=PARTIAL, dt="2026-11-23")
+
+
+def test_ensure_table_rejects_old_schema(env: Any) -> None:
+    glue = MagicMock()
+    glue.get_table.return_value = {
+        "Table": {"StorageDescriptor": {"Columns": [{"Name": "gdenr"}]}}
+    }
+    with patch("src.silver.weather.boto3.client", return_value=glue), patch(
+        "src.silver.weather.run_query"
+    ):
+        with pytest.raises(RuntimeError, match="observation_time_utc"):
+            ensure_table()
 
 
 def test_handler_routes_silver_weather() -> None:

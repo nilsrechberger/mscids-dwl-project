@@ -16,8 +16,8 @@ GROUP BY 1
 ORDER BY 1;
 
 
--- 2) Hours per point and day. Normally 24; check the DST days (last Sunday
---    of March and October) for 23 or 25 local hours.
+-- 2) Hours per point and day. Normally 24; the DST days have 23 (last Sunday
+--    of March) or 25 (last Sunday of October) local hours.
 SELECT observation_date, hours, count(*) AS points
 FROM (
     SELECT observation_date, gdenr, count(*) AS hours
