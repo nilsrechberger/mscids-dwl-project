@@ -87,3 +87,8 @@ output "silver_istdaten_state_machine_arn" {
   description = "ARN of the Silver Ist-Daten build state machine, or null before the first image deployment."
   value       = try(aws_sfn_state_machine.silver_istdaten[0].arn, null)
 }
+
+output "glue_gold_database_name" {
+  description = "Glue database of the Gold layer (star schema, Iceberg tables built with Athena)."
+  value       = aws_glue_catalog_database.gold.name
+}
