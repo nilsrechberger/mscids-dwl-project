@@ -1,0 +1,245 @@
+# Gold layer: star schema (draft)
+
+**Status:** draft, owner Joel (Terraform changes reviewed and applied by Timo). Nothing here is built yet.
+**Based on:** Silver tables `istdaten`, `service_points`, `weather_hourly` (handover 01.12.2026), the proposal (RQ1–RQ4, BI1–BI5) and data checks in Athena on 03.12.2026 (section 7).
+
+## 1. Purpose
+
+The Gold layer is the data warehouse part of the project (report chapter 6). It turns the Silver stop events into a Kimball star schema that answers BI1–BI5 in Tableau and supports RQ1–RQ4. It lives in its own Glue database `mscids_dwl_<env>_gold`, stored as Iceberg tables (Parquet) on S3 and built with Athena SQL, like Silver.
+
+| Question | Served by |
+|---|---|
+| BI1 least punctual municipalities, districts and cantons per month | `fact_punctuality_hourly` + `dim_municipality` + `dim_date` |
+| BI2 delay in rain, snow and wind | `fact_punctuality_hourly` + `dim_weather` |
+| BI3 punctuality by hour and weekday | `fact_punctuality_hourly` + `dim_time` + `dim_date` |
+| BI4 punctuality and cancellations by mode and operator | `fact_stop_event` / `fact_punctuality_hourly` + `dim_line` |
+| BI5 weekly trend | `fact_punctuality_hourly` + `dim_date` (week) |
+| RQ1–RQ3 (regression, rankings, time patterns) | `fact_stop_event` (event level) |
+| RQ4 data quality | share of usable delays per mode, operator and municipality (both facts) |
+
+## 2. Overview
+
+```mermaid
+erDiagram
+    dim_date ||--o{ fact_stop_event : date_sk
+    dim_time ||--o{ fact_stop_event : time_sk
+    dim_stop ||--o{ fact_stop_event : stop_sk
+    dim_municipality ||--o{ fact_stop_event : municipality_sk
+    dim_line ||--o{ fact_stop_event : line_sk
+    dim_weather ||--o{ fact_stop_event : weather_sk
+    dim_municipality ||--o{ dim_stop : municipality_sk
+    dim_date ||--o{ fact_punctuality_hourly : date_sk
+    dim_time ||--o{ fact_punctuality_hourly : time_sk
+    dim_municipality ||--o{ fact_punctuality_hourly : municipality_sk
+    dim_line ||--o{ fact_punctuality_hourly : line_sk
+    dim_weather ||--o{ fact_punctuality_hourly : weather_sk
+```
+
+Two fact tables share the same conformed dimensions:
+
+- `fact_stop_event`: transactional fact, one row per stop of a trip (same grain as Silver, ~2.5 million rows per weekday, ~1.16 billion in total). Used for the statistical analyses.
+- `fact_punctuality_hourly`: aggregated fact (data mart), one row per date × hour × municipality × line (~0.93 million rows per week, ~65 million in total). Used by the Tableau dashboards.
+
+## 3. Fact tables
+
+### 3.1 `fact_stop_event`
+
+**Grain:** one stop of one trip on one operating day (one row of `silver.istdaten`).
+
+| Column | Type | Description |
+|---|---|---|
+| `date_sk` | int | FK `dim_date` (operating date, `yyyymmdd`) |
+| `time_sk` | int | FK `dim_time`: hour of `scheduled_arrival`, else `scheduled_departure` (first stops have no arrival); `-1` if both are missing |
+| `stop_sk` | bigint | FK `dim_stop` |
+| `municipality_sk` | bigint | FK `dim_municipality`, current municipality of the stop (section 4.3); `-1` = abroad / unknown |
+| `line_sk` | bigint | FK `dim_line` |
+| `weather_sk` | bigint | FK `dim_weather`, weather of the municipality in that hour; `-1` = no weather (abroad, no time, repeated DST hour) |
+| `trip_id` | string | degenerate dimension (cancellation rate per trip) |
+| `scheduled_arrival` | timestamp | Swiss local time |
+| `arrival_delay_seconds` | int | measure, only meaningful if `is_usable_arrival` |
+| `departure_delay_seconds` | int | measure, only meaningful if `is_usable_departure` |
+| `is_usable_arrival` | boolean | from `arrival_usable_for_real_delay` (status `REAL`, valid) |
+| `is_usable_departure` | boolean | from `departure_usable_for_real_delay` |
+| `is_punctual_arrival` | boolean | usable, not a pass-through and `arrival_delay_seconds < 180` (SBB definition) |
+| `is_cancelled` | boolean | this stop is cancelled (trips can be cancelled completely or only partly) |
+| `is_additional_trip` | boolean | extra trip not in the timetable |
+| `is_pass_through` | boolean | vehicle passes without stopping; excluded from all KPIs |
+| `operating_date` | date | partition column |
+| `source_run_id` | string | lineage to the raw run |
+
+Partitioned by `day(operating_date)`.
+
+### 3.2 `fact_punctuality_hourly` (aggregate)
+
+**Grain:** operating date × hour × municipality × line. Built from `fact_stop_event`, without pass-through stops.
+
+| Column | Type | Description |
+|---|---|---|
+| `date_sk`, `time_sk`, `municipality_sk`, `line_sk`, `weather_sk` | | FKs as above |
+| `stop_events` | bigint | all stop events |
+| `usable_arrivals` | bigint | events with a usable arrival delay |
+| `punctual_arrivals` | bigint | usable and < 180 s |
+| `sum_arrival_delay_seconds` | bigint | sum over usable arrivals |
+| `sum_positive_delay_seconds` | bigint | sum of `greatest(delay, 0)` over usable arrivals (decision D3) |
+| `cancelled_events` | bigint | cancelled stops |
+| `operating_date` | date | partition column |
+
+Only additive measures are stored, so Tableau can roll up to day, week, month, district or canton without averaging averages:
+
+- punctuality rate = `punctual_arrivals / usable_arrivals`
+- average delay = `sum_arrival_delay_seconds / usable_arrivals`
+- cancellation rate (per stop) = `cancelled_events / stop_events`
+- **share of usable delays** = `usable_arrivals / stop_events`, shown next to every KPI so that thin data is visible (RQ4)
+
+If the dashboards are too slow on ~65 million rows, add a coarser mart (date × hour × municipality × mode, without line); see decision D5.
+
+## 4. Dimensions
+
+### 4.1 `dim_date`
+One row per calendar day from 2025-08-01 to 2027-12-31.
+
+`date_sk` (int, `yyyymmdd`), `date`, `day_of_week` (1 = Monday), `day_name`, `is_weekend`, `iso_week`, `month`, `month_name`, `quarter`, `year`, `timetable_period`, `is_dst_change_day`.
+
+**Hierarchies:** day → ISO week; day → month → quarter → year; day → `timetable_period`.
+
+`timetable_period` (from the handover, timetable changes overlap weather effects):
+
+| Value | From | To |
+|---|---|---|
+| `FP2025` | 2025-08-01 (data start) | 2025-12-13 |
+| `FP2026` | 2025-12-14 | 2026-12-12 |
+| `FP2027` | 2026-12-13 | – |
+
+### 4.2 `dim_time`
+24 rows, one per hour, plus the unknown member `-1`. `time_sk` (0–23), `hour`, `daypart` (`night`, `morning_rush` 06–09, `day`, `evening_rush` 16–19, `evening`), `is_rush_hour` (proposal RQ3 KR2).
+
+### 4.3 `dim_municipality`
+One row per Swiss municipality of the BFS snapshot 2026-01-01, plus the unknown member.
+
+`municipality_sk`, `gdenr`, `municipality_name`, `district_number`, `district_name`, `canton_abbreviation`, `has_weather_point`.
+
+**Hierarchy:** municipality → district → canton (2,110 municipalities, 144 districts, 26 cantons). District and canton come from the BFS register that the `municipality` loader already stores in raw (sheet `Daten`: `Kanton`, `Bezirks-nummer`, `Bezirksname`, `BFS Gde-nummer`, `Gemeindename`); see section 9. Cantons without districts appear with one canton-wide district (e.g. `900 Kt. Zug`), so the hierarchy has no gaps.
+
+**Constant territory (municipalities as of 2026):** every stop is assigned to its *current* municipality, i.e. the `municipality_gdenr` of its latest atlas version (`is_latest_version`), not the version valid on the operating day. This keeps time series per municipality comparable across mergers (e.g. Moutier, Fétigny, Villnachern in 2025 data) and matches the weather points (`points-v1`, also 2026). This deviates from the join rule in the handover and is documented as a decision in the report.
+
+**Unknown member:** `municipality_sk = -1`, name `Abroad / unknown`. It covers stops abroad (~1 % of usable arrivals) and places with a BFS-like number outside the Swiss register: Liechtenstein (7001–7011), Büsingen (7101) and Campione d'Italia (7301). Trips outside Switzerland are out of scope (proposal).
+
+### 4.4 `dim_stop`
+One row per stop number (7 digits), current atlas version (type 1).
+
+`stop_sk`, `stop_number` (natural key), `stop_name`, `municipality_sk`, `means_of_transport`, `wgs84_east`, `wgs84_north`.
+
+Because of the constant-territory rule (4.3), the fact only needs the current version. A type 2 history from the atlas validity periods (`valid_from` / `valid_to`) is possible later, but not needed for the research questions.
+
+### 4.5 `dim_line`
+One row per operator × line × raw product.
+
+`line_sk`, `operator_id`, `operator_abbreviation`, `operator_name`, `line_text`, `product_raw` (as delivered), `mode` (standardised).
+
+**Hierarchy:** mode → operator → line.
+
+**Standardisation of `mode`** (all values 2025-08-01 to 2026-12-02):
+
+| `product_raw` | Events | `mode` |
+|---|---|---|
+| `Bus` | 922 M | Bus |
+| `BUS` | 31 M | Bus (mainly VBSG, Busland AG, Regiobus Gossau, VB Herisau, BOGG, BBA) |
+| `Bua` | 6,767 | Bus (source typo, only 2026-01-13) |
+| `Tram` | 116 M | Tram |
+| `Zug` | 87 M | Train |
+| `Metro` | 2.1 M | Metro |
+| `Zahnradbahn` | 0.8 M | Rack railway |
+| `Schiff` | 0.4 M | Boat |
+| empty | 7,237 | Unknown (mostly rail operators) |
+
+### 4.6 `dim_weather`
+One row per weather point (BFS municipality) and hour, from `silver.weather_hourly`. Weather is modelled as a dimension of the stop event: every event points to the weather of its municipality in the hour of its scheduled arrival (or departure).
+
+`weather_sk`, `gdenr`, `observation_time` (local), `observation_time_utc`, `temperature_2m_c`, `precipitation_mm`, `rain_mm`, `snowfall_cm`, `wind_speed_10m_kmh`, `weather_code`, plus derived categories:
+
+| Column | Rule | Share of hours (data so far) |
+|---|---|---|
+| `precipitation_class` | `dry` < 0.1 mm, `light` 0.1–< 1 mm, `rain` ≥ 1 mm (proposal RQ1 KR1) | any precipitation 22.4 %, ≥ 1 mm 5.4 % |
+| `is_snow` | `snowfall_cm > 0` | 3.3 % |
+| `is_frost` | `temperature_2m_c < 0` (proposal RQ1 KR2) | 15.5 % |
+| `wind_class` | `calm` < 10 km/h, `moderate` 10–< 20, `windy` ≥ 20 (mean wind; p50 4.6, p90 13.0, p99 25.0, max 45.9 km/h) | windy ≈ 2–3 % |
+| `weather_group` | readable label from the WMO code (clear, cloudy, fog, drizzle, rain, snow, thunderstorm) | |
+
+Snow and frost shares are too low so far because January–March 2026 is still missing in the backfill (complete around 2026-12-11); check the thresholds again afterwards.
+
+**Unknown member:** `weather_sk = -1`.
+
+## 5. Keys
+
+- `date_sk` is the date as `yyyymmdd` (the usual exception for date dimensions), `time_sk` the hour.
+- All other surrogate keys are **deterministic hashes of the natural key**, e.g. `from_big_endian_64(xxhash64(to_utf8(cast(gdenr AS varchar))))` for `municipality_sk`. Athena has no auto-increment, and hashes stay identical when a dimension is rebuilt, so the facts never need to be reloaded because a key changed.
+- `-1` is reserved for unknown members in every dimension, so the fact never has NULL foreign keys.
+
+## 6. Load strategy
+
+Same pattern as Silver: SQL templates, idempotent, rebuildable.
+
+| Table | Load | When |
+|---|---|---|
+| `dim_date`, `dim_time` | full, generated once (`sequence`) | once |
+| `dim_municipality` | full rebuild | when the BFS reference changes |
+| `dim_stop` | full rebuild | after the weekly `service_points` load |
+| `dim_line` | incremental: insert new operator/line/product combinations (`MERGE`) | daily |
+| `dim_weather` | incremental per day: `DELETE` + `INSERT` for the day | daily, after `silver-weather` |
+| `fact_stop_event` | **incremental per operating day**: `DELETE` + `INSERT` for the day | daily, after `silver-istdaten` |
+| `fact_punctuality_hourly` | incremental per day from `fact_stop_event` | daily, after the fact |
+
+Initial load: run the daily statements once for every day since 2025-08-01 (in month batches to keep each query small).
+
+**Implementation path:** start with the SQL as Athena statements (CTAS / `INSERT`) in `sql/gold/`, run manually in the test workgroup; then move them into the Lambda and a `gold` state machine like Silver (handover section 6).
+
+## 7. Data quality rules and findings
+
+Checks run in Athena (prod, Silver) on 2026-12-03.
+
+| Topic | Finding | Rule in Gold |
+|---|---|---|
+| Usable delays | 88–89 % of arrivals per day; by mode: Bus 89 %, Tram 91 %, Metro 86 %, Train 78 %, Rack railway 45 %, Boat 32 % | Delay measures only from `*_usable_for_real_delay = true`; share of usable delays stored with every KPI |
+| Operators with thin data | Busland AG 2 %, VB Herisau 28 %, Regiobus Gossau 33 %, VBSG 46 % usable | Municipality rankings only with ≥ 500 usable arrivals (proposal RQ2 KR1); report as limitation (RQ4) |
+| Product spelling | `Bus`, `BUS`, `Bua`, empty | Standardised in `dim_line.mode` (4.5) |
+| Punctuality | SBB definition | `delay < 180 s` at arrival; early arrivals count as punctual; first stops (no arrival) not counted |
+| Early arrivals | Rack railway −58.7 s on average in one week | Report average delay raw and with early arrivals set to 0 (D3) |
+| Cancellations | Week 2026-11-01..07: 1.2 % of trips affected, 0.64 % fully and 0.54 % partly cancelled; 0.67 % of stops | Cancellation flag per stop; rate per stop for municipalities, rate per trip via `trip_id` for operators |
+| Missing times | ~6 % of events without arrival (first stops), ~6 % without departure (last stops), 1 of 2.6 M without any time | Hour from arrival, else departure; `-1` if none |
+| Pass-through | 108 events on 2026-11-24 | Kept with `is_pass_through`, excluded from KPIs |
+| Abroad and enclaves | ~1 % of usable arrivals; Liechtenstein, Büsingen, Campione without weather point | `municipality_sk = -1`, excluded from rankings, kept in totals |
+| Municipality mergers | Moutier, Cama, Fétigny, Ménières, Busswil bei Melchnau, Ulmiz, Villnachern in 2025 data | Constant territory 2026 (4.3) |
+| DST | The repeated hour 02:00 on the last Sunday of October maps to two weather rows | Weather join excluded for that hour (`weather_sk = -1`) |
+| Timetable changes | 2025-12-14 and 2026-12-13 | Compare within one `timetable_period` |
+
+## 8. Decisions
+
+| # | Decision | Status |
+|---|---|---|
+| D1 | Data warehouse technology | Athena + Iceberg (lakehouse); justify the change from RDS PostgreSQL (proposal) in the report |
+| D2 | Wind gusts in RQ1 | Decided: no gusts. RQ1 KR2 is rephrased to mean wind speed (see below) |
+| D3 | Early arrivals in average delay | Decided: report both, raw average and average with early arrivals set to 0 (`sum_positive_delay_seconds`) |
+| D4 | RQ4 KR2 (GTFS-RT vs. transport.opendata.ch) | Decided: redefined as a quality measure on the Ist-Daten (see below); the legacy loaders `gtfs_rt` and `transport` are no longer needed for the analysis |
+| D5 | Grain of the aggregate | Date × hour × municipality × line (~65 M rows). Because of D6, check the extract size first; if it is too large for Tableau, add a coarser mart without line (date × hour × municipality × mode) for the dashboards |
+| D6 | Tableau connection | Decided: Tableau Desktop (student licence) with an **extract** from the Gold tables via the Athena connector (JDBC driver). Reasons: stable demo in the final presentation (no Athena queue, works offline), fast filters, no Athena cost per click. Tableau Public cannot connect to Athena |
+| D7 | Municipality assignment | Decided: constant territory 2026 via the latest atlas version (4.3); inform Timo |
+| D8 | District level | Decided: included (4.3) |
+
+### Changes to the research questions (proposal → report)
+
+**RQ1 KR2** (D2)
+- Proposal: regression of hourly average delay per municipality on precipitation, **wind gusts** and frost (< 0 °C), controlled for hour, weekday and transport mode.
+- New: regression of hourly average delay per municipality on precipitation, **mean wind speed at 10 m** and frost (< 0 °C), controlled for hour, weekday and transport mode.
+- Reason: the weather source in Silver delivers mean wind speed only; adding gusts would mean reloading the whole weather history.
+
+**RQ4** (D4)
+- Question: "How reliable is the actual data once all sources are combined?" (instead of "live data").
+- KR1 unchanged: ≥ 95 % of stops assigned to a municipality (reached: 99.99 %).
+- **KR2 new:** share of arrivals with a usable, measured delay (`arrival_usable_for_real_delay`) ≥ 85 % overall, reported per mode, operator and municipality, and no duplicate stop events (same operating day, trip and stop). Replaces the comparison of GTFS-RT with transport.opendata.ch, because the project now uses the official Ist-Daten instead of the live feed.
+- KR3 unchanged: ≥ 95 % of scheduled pipeline runs succeed (from the Step Functions history).
+
+## 9. Open points
+
+- **O1 District reference:** `silver.service_points` has municipality and canton, but no district. The BFS register in raw (`raw/municipality/`) contains the districts (checked 2026-12-03), but it is an XLSX file that Athena cannot read. Plan: derive a table municipality → district → canton from the raw file (CSV/TSV with a Glue table in Terraform), so the lineage stays raw → reference → Gold.
+- **O2 Gold database:** `mscids_dwl_<env>_gold` and the S3 prefix `gold/` must be added in Terraform (`infra/`), like `infra/silver.tf`; Timo reviews and applies.
+- **O3 Data from 2027:** after the municipality mergers of 2027-01-01, the latest atlas versions will carry new BFS numbers without weather point; only relevant if data after 2026-12-31 is analysed (`gdenr_mapping`, handover section 5).
