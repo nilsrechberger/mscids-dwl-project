@@ -129,11 +129,13 @@ One row per Swiss municipality of the BFS snapshot 2026-01-01, plus the unknown 
 **Unknown member:** `municipality_sk = -1`, name `Abroad / unknown`. It covers stops abroad (~1 % of usable arrivals) and places with a BFS-like number outside the Swiss register: Liechtenstein (7001–7011), Büsingen (7101) and Campione d'Italia (7301). Trips outside Switzerland are out of scope (proposal).
 
 ### 4.4 `dim_stop`
-One row per stop number (7 digits), current atlas version (type 1).
+One row per stop number (first 7 digits of the BPUIC) that occurs in the Ist-Daten, with the attributes of its latest atlas version (type 1), plus the unknown member `-1`.
 
-`stop_sk`, `stop_number` (natural key), `stop_name`, `municipality_sk`, `means_of_transport`, `wgs84_east`, `wgs84_north`.
+`stop_sk`, `stop_number` (natural key), `stop_name`, `municipality_sk`, `gdenr`, `municipality_name`, `canton_abbreviation`, `locality_name`, `means_of_transport`, `wgs84_east`, `wgs84_north`, `is_abroad`, `in_service_points`.
 
-Because of the constant-territory rule (4.3), the fact only needs the current version. A type 2 history from the atlas validity periods (`valid_from` / `valid_to`) is possible later, but not needed for the research questions.
+Driven by the Ist-Daten, so every stop event finds its stop; stops without an atlas entry keep the Ist-Daten name. `municipality_sk` is `-1` for BFS numbers outside 1–6999 (Liechtenstein, Büsingen, Campione) and for stops without a BFS number. Because of the constant-territory rule (4.3), the current version is enough; a type 2 history from the atlas validity periods is possible later.
+
+**Built:** `sql/gold/dim_stop.sql`, in test since 2026-12-04 (23,850 rows, 1,044 abroad, 2,048 Swiss municipalities).
 
 ### 4.5 `dim_line`
 One row per operator × line × raw product.
