@@ -69,6 +69,8 @@ Two fact tables share the same conformed dimensions:
 
 Partitioned by `day(operating_date)`.
 
+**Built:** `sql/gold/fact_stop_event.sql`, in test since 2026-12-04 (11,650,951 rows for 2026-11-20..24, equal to Silver; 84.8 % punctual).
+
 ### 3.2 `fact_punctuality_hourly` (aggregate)
 
 **Grain:** operating date × hour × municipality × line. Built from `fact_stop_event`, without pass-through stops.
@@ -222,7 +224,8 @@ Checks run in Athena (prod, Silver) on 2026-12-03.
 | Missing times | ~6 % of events without arrival (first stops), ~6 % without departure (last stops), 1 of 2.6 M without any time | Hour from arrival, else departure; `-1` if none |
 | Pass-through | 108 events on 2026-11-24 | Kept with `is_pass_through`, excluded from KPIs |
 | Abroad and enclaves | ~1 % of usable arrivals; Liechtenstein, Büsingen, Campione without weather point | `municipality_sk = -1`, excluded from rankings, kept in totals |
-| Municipality mergers | Moutier, Cama, Fétigny, Ménières, Busswil bei Melchnau, Ulmiz, Villnachern in 2025 data | Constant territory 2026 (4.3) |
+| Municipality mergers | Moutier (now 6831, JU), Fétigny, Ménières, Ulmiz, Villnachern in 2025 data | Constant territory 2026 (4.3) |
+| Municipalities without weather point | Cama (3831) and Busswil bei Melchnau (325) exist in the BFS register 2026 but not in the weather points `points-v1`; 1,544 events in the 5 test days (0.01 %) | `weather_sk = -1`; accepted and reported as limitation |
 | DST | The repeated hour 02:00 on the last Sunday of October maps to two weather rows | Weather join excluded for that hour (`weather_sk = -1`) |
 | Timetable changes | 2025-12-14 and 2026-12-13 | Compare within one `timetable_period` |
 
