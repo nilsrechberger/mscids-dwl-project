@@ -98,7 +98,9 @@ If the dashboards are too slow on ~65 million rows, add a coarser mart (date × 
 ### 4.1 `dim_date`
 One row per calendar day from 2025-08-01 to 2027-12-31.
 
-`date_sk` (int, `yyyymmdd`), `date`, `day_of_week` (1 = Monday), `day_name`, `is_weekend`, `iso_week`, `month`, `month_name`, `quarter`, `year`, `timetable_period`, `is_dst_change_day`.
+`date_sk` (int, `yyyymmdd`), `calendar_date`, `day_of_week` (1 = Monday), `day_name`, `is_weekend`, `iso_week`, `iso_year` (year of the ISO week, e.g. 2025-12-29 is week 1 of 2026), `month`, `month_name`, `quarter`, `year`, `timetable_period`, `is_dst_change_day`.
+
+**Built:** `sql/gold/dim_date.sql`, in test since 2026-12-04 (883 rows).
 
 **Hierarchies:** day → ISO week; day → month → quarter → year; day → `timetable_period`.
 
@@ -111,7 +113,9 @@ One row per calendar day from 2025-08-01 to 2027-12-31.
 | `FP2027` | 2026-12-13 | – |
 
 ### 4.2 `dim_time`
-24 rows, one per hour, plus the unknown member `-1`. `time_sk` (0–23), `hour`, `daypart` (`night`, `morning_rush` 06–09, `day`, `evening_rush` 16–19, `evening`), `is_rush_hour` (proposal RQ3 KR2).
+24 rows, one per hour, plus the unknown member `-1`. `time_sk` (0–23), `hour`, `hour_label` (e.g. `07:00–07:59`), `daypart` (`night` 0–5, `morning_rush` 6–8, `day` 9–15, `evening_rush` 16–18, `evening` 19–23), `is_rush_hour` (proposal RQ3 KR2: the hours starting at 6, 7, 8 and 16, 17, 18).
+
+**Built:** `sql/gold/dim_time.sql`, in test since 2026-12-04 (25 rows).
 
 ### 4.3 `dim_municipality`
 One row per Swiss municipality of the BFS snapshot 2026-01-01, plus the unknown member.
