@@ -128,7 +128,7 @@ When a scheduled weather execution omits `observation_date` and `run_id`, the st
 
    The platform must match `lambda_architecture` (default `x86_64`, i.e. `linux/amd64`; CloudShell builds it natively). `--provenance=false` keeps a single-platform image manifest, which Lambda requires.
 
-3. Set `lambda_image_uri` to the pushed tag (or digest) and apply again. Terraform then creates the Lambda function, its log group, the execution role, and the Step Functions state machines (`loader`, `istdaten-sync`).
+3. Set `lambda_image_uri` to the pushed image pinned by digest (`<repository-url>@sha256:<digest>`; tags are rejected by the variable validation) and apply again. The digest of a pushed tag: `aws ecr describe-images --repository-name <repository> --image-ids imageTag=<immutable-tag> --query 'imageDetails[0].imageDigest' --output text`. Terraform then creates the Lambda function, its log group, the execution role, and the Step Functions state machines (`loader`, `istdaten-sync`).
 4. Create the CKAN API key secret (see above), set `ckan_api_key_secret_arn` and `alarm_emails`, and apply again. Each recipient confirms the SNS subscription e-mail.
 5. Upload the immutable weather-point snapshot before starting a `municipality_weather` run, for example `reference/municipality_weather/points-v1.csv`.
 6. Start both state machines manually during this phase (for the first sync, `{"max_days": 1}` is a cheap smoke test). EventBridge remains disabled until its separate plan is reviewed and applied.
