@@ -165,7 +165,7 @@ Natural key: `operator_id` × `line_id` × `line_text` × `product_raw`. `line_i
 ### 4.6 `dim_weather`
 One row per weather point (BFS municipality) and hour, from `silver.weather_hourly`. Weather is modelled as a dimension of the stop event: every event points to the weather of its municipality in the hour of its scheduled arrival (or departure).
 
-`weather_sk`, `gdenr`, `observation_time` (local), `observation_time_utc`, `temperature_2m_c`, `precipitation_mm`, `rain_mm`, `snowfall_cm`, `wind_speed_10m_kmh`, `weather_code`, plus derived categories:
+`weather_sk` (hash of `gdenr` and the UTC hour, the only unique hour), `gdenr`, `municipality_sk`, `observation_time` (local), `observation_date`, `observation_time_utc`, `temperature_2m_c`, `precipitation_mm`, `rain_mm`, `snowfall_cm`, `wind_speed_10m_kmh`, `weather_code`, `is_repeated_local_hour` (both rows of the repeated October hour; the fact skips them), plus derived categories:
 
 | Column | Rule | Share of hours (data so far) |
 |---|---|---|
@@ -178,6 +178,8 @@ One row per weather point (BFS municipality) and hour, from `silver.weather_hour
 Snow and frost shares are too low so far because January–March 2026 is still missing in the backfill (complete around 2026-12-11); check the thresholds again afterwards.
 
 **Unknown member:** `weather_sk = -1`.
+
+**Built:** `sql/gold/dim_weather.sql`, in test since 2026-12-04 (546,745 rows).
 
 ## 5. Keys
 
