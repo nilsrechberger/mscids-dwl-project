@@ -31,14 +31,14 @@ erDiagram
     dim_date ||--o{ fact_punctuality_hourly : date_sk
     dim_time ||--o{ fact_punctuality_hourly : time_sk
     dim_municipality ||--o{ fact_punctuality_hourly : municipality_sk
-    dim_line ||--o{ fact_punctuality_hourly : line_sk
+    dim_operator_mode ||--o{ fact_punctuality_hourly : operator_mode_sk
     dim_weather ||--o{ fact_punctuality_hourly : weather_sk
 ```
 
 Two fact tables share the same conformed dimensions:
 
 - `fact_stop_event`: transactional fact, one row per stop of a trip (same grain as Silver, ~2.5 million rows per weekday, ~1.16 billion in total). Used for the statistical analyses.
-- `fact_punctuality_hourly`: aggregated fact (data mart), one row per date × hour × municipality × line (~0.93 million rows per week, ~65 million in total). Used by the Tableau dashboards.
+- `fact_punctuality_hourly`: aggregated fact (data mart), one row per date × hour × municipality × operator/mode × weather hour (331,251 rows for 5 test days, ~34 million in total). Used by the Tableau dashboards. It references the shrunken dimension `dim_operator_mode` instead of `dim_line`.
 
 ## 3. Fact tables
 
@@ -73,11 +73,12 @@ Partitioned by `day(operating_date)`.
 
 ### 3.2 `fact_punctuality_hourly` (aggregate)
 
-**Grain:** operating date × hour × municipality × line. Built from `fact_stop_event`, without pass-through stops.
+**Grain:** operating date × hour × municipality × operator/mode × weather hour. Built from `fact_stop_event`, without pass-through stops. The weather key is part of the grain because trips after midnight can fall into another weather hour.
 
 | Column | Type | Description |
 |---|---|---|
-| `date_sk`, `time_sk`, `municipality_sk`, `line_sk`, `weather_sk` | | FKs as above |
+| `date_sk`, `time_sk`, `municipality_sk`, `weather_sk` | | FKs as above |
+| `operator_mode_sk` | bigint | FK `dim_operator_mode` (4.7) |
 | `stop_events` | bigint | all stop events |
 | `usable_arrivals` | bigint | events with a usable arrival delay |
 | `punctual_arrivals` | bigint | usable and < 180 s |
@@ -93,7 +94,9 @@ Only additive measures are stored, so Tableau can roll up to day, week, month, d
 - cancellation rate (per stop) = `cancelled_events / stop_events`
 - **share of usable delays** = `usable_arrivals / stop_events`, shown next to every KPI so that thin data is visible (RQ4)
 
-If the dashboards are too slow on ~65 million rows, add a coarser mart (date × hour × municipality × mode, without line); see decision D5.
+Per line the table would have about 1.0 M rows per 5 days (~106 M in total), because `line_id` is the train number for trains; therefore the grain is operator/mode (decision D5). Per-line analyses use `fact_stop_event` in Athena.
+
+**Built:** `sql/gold/fact_punctuality_hourly.sql`, in test since 2026-12-04 (331,251 rows, 35.2 events per row, totals equal to `fact_stop_event`).
 
 ## 4. Dimensions
 
@@ -185,6 +188,15 @@ Snow and frost shares are too low so far because January–March 2026 is still m
 
 **Built:** `sql/gold/dim_weather.sql`, in test since 2026-12-04 (546,745 rows).
 
+### 4.7 `dim_operator_mode`
+Shrunken (rolled-up) version of `dim_line` for the aggregate fact: one row per operator × standardised mode, plus the unknown member `-1`.
+
+`operator_mode_sk` (hash of `operator_id` and `mode`), `operator_id`, `operator_abbreviation`, `operator_name`, `mode`.
+
+**Hierarchy:** mode → operator.
+
+**Built:** `sql/gold/dim_operator_mode.sql`, in test since 2026-12-04 (157 rows, 152 operators incl. `-1`).
+
 ## 5. Keys
 
 - `date_sk` is the date as `yyyymmdd` (the usual exception for date dimensions), `time_sk` the hour.
@@ -203,6 +215,7 @@ Same pattern as Silver: SQL templates, idempotent, rebuildable.
 | `dim_line` | full rebuild from Silver (keys are hashes of the natural key, so they stay stable) | daily |
 | `dim_weather` | incremental per day: `DELETE` + `INSERT` for the day | daily, after `silver-weather` |
 | `fact_stop_event` | **incremental per operating day**: `DELETE` + `INSERT` for the day | daily, after `silver-istdaten` |
+| `dim_operator_mode` | full rebuild from `dim_line` | daily, after `dim_line` |
 | `fact_punctuality_hourly` | incremental per day from `fact_stop_event` | daily, after the fact |
 
 Initial load: run the daily statements once for every day since 2025-08-01 (in month batches to keep each query small).
@@ -237,7 +250,7 @@ Checks run in Athena (prod, Silver) on 2026-12-03.
 | D2 | Wind gusts in RQ1 | Decided: no gusts. RQ1 KR2 is rephrased to mean wind speed (see below) |
 | D3 | Early arrivals in average delay | Decided: report both, raw average and average with early arrivals set to 0 (`sum_positive_delay_seconds`) |
 | D4 | RQ4 KR2 (GTFS-RT vs. transport.opendata.ch) | Decided: redefined as a quality measure on the Ist-Daten (see below); the legacy loaders `gtfs_rt` and `transport` are no longer needed for the analysis |
-| D5 | Grain of the aggregate | Date × hour × municipality × line (~65 M rows). Because of D6, check the extract size first; if it is too large for Tableau, add a coarser mart without line (date × hour × municipality × mode) for the dashboards |
+| D5 | Grain of the aggregate | Decided 2026-12-04: date × hour × municipality × operator/mode × weather hour (~34 M rows in total) with the shrunken dimension `dim_operator_mode`; per line would be ~106 M rows |
 | D6 | Tableau connection | Decided: Tableau Desktop (student licence) with an **extract** from the Gold tables via the Athena connector (JDBC driver). Reasons: stable demo in the final presentation (no Athena queue, works offline), fast filters, no Athena cost per click. Tableau Public cannot connect to Athena |
 | D7 | Municipality assignment | Decided: constant territory 2026 via the latest atlas version (4.3); inform Timo |
 | D8 | District level | Decided: included (4.3) |
