@@ -120,13 +120,15 @@ One row per calendar day from 2025-08-01 to 2027-12-31.
 ### 4.3 `dim_municipality`
 One row per Swiss municipality of the BFS snapshot 2026-01-01, plus the unknown member.
 
-`municipality_sk`, `gdenr`, `municipality_name`, `district_number`, `district_name`, `canton_abbreviation`, `has_weather_point`.
+`municipality_sk`, `gdenr`, `municipality_name`, `district_number`, `district_name`, `canton_abbreviation`, `has_weather_point`, `has_stop`.
 
 **Hierarchy:** municipality → district → canton (2,110 municipalities, 144 districts, 26 cantons). District and canton come from the BFS register that the `municipality` loader already stores in raw (sheet `Daten`: `Kanton`, `Bezirks-nummer`, `Bezirksname`, `BFS Gde-nummer`, `Gemeindename`); see section 9. Cantons without districts appear with one canton-wide district (e.g. `900 Kt. Zug`), so the hierarchy has no gaps.
 
 **Constant territory (municipalities as of 2026):** every stop is assigned to its *current* municipality, i.e. the `municipality_gdenr` of its latest atlas version (`is_latest_version`), not the version valid on the operating day. This keeps time series per municipality comparable across mergers (e.g. Moutier, Fétigny, Villnachern in 2025 data) and matches the weather points (`points-v1`, also 2026). This deviates from the join rule in the handover and is documented as a decision in the report.
 
 **Unknown member:** `municipality_sk = -1`, name `Abroad / unknown`. It covers stops abroad (~1 % of usable arrivals) and places with a BFS-like number outside the Swiss register: Liechtenstein (7001–7011), Büsingen (7101) and Campione d'Italia (7301). Trips outside Switzerland are out of scope (proposal).
+
+**Built:** `sql/gold/dim_municipality.sql` with the reference table `ref_municipality_districts` (CSV `reference/municipality_districts/districts-v1.csv`, made with `scripts/build_municipality_districts.py`), in test since 2026-12-04 (2,111 rows; 2,071 with weather point, 2,048 with stop; every stop and weather point finds its municipality).
 
 ### 4.4 `dim_stop`
 One row per stop number (first 7 digits of the BPUIC) that occurs in the Ist-Daten, with the attributes of its latest atlas version (type 1), plus the unknown member `-1`.
@@ -252,6 +254,6 @@ Checks run in Athena (prod, Silver) on 2026-12-03.
 
 ## 9. Open points
 
-- **O1 District reference:** `silver.service_points` has municipality and canton, but no district. The BFS register in raw (`raw/municipality/`) contains the districts (checked 2026-12-03), but it is an XLSX file that Athena cannot read. Plan: derive a table municipality → district → canton from the raw file (CSV/TSV with a Glue table in Terraform), so the lineage stays raw → reference → Gold.
+- **O1 District reference (done 2026-12-04):** the BFS register from `raw/municipality/` is converted with `scripts/build_municipality_districts.py` into `reference/municipality_districts/districts-v1.csv` (test; prod follows with the prod build) and read by the external table `ref_municipality_districts` in the Gold database.
 - **O2 Gold database:** `mscids_dwl_<env>_gold` and the S3 prefix `gold/` must be added in Terraform (`infra/`), like `infra/silver.tf`; Timo reviews and applies.
 - **O3 Data from 2027:** after the municipality mergers of 2027-01-01, the latest atlas versions will carry new BFS numbers without weather point; only relevant if data after 2026-12-31 is analysed (`gdenr_mapping`, handover section 5).
