@@ -138,7 +138,11 @@ Because of the constant-territory rule (4.3), the fact only needs the current ve
 ### 4.5 `dim_line`
 One row per operator × line × raw product.
 
-`line_sk`, `operator_id`, `operator_abbreviation`, `operator_name`, `line_text`, `product_raw` (as delivered), `mode` (standardised).
+`line_sk`, `operator_id`, `operator_abbreviation`, `operator_name`, `line_id`, `line_text`, `product_raw` (as delivered), `mode` (standardised).
+
+Natural key: `operator_id` × `line_id` × `line_text` × `product_raw`. `line_id` is very fine for trains (about one id per train number), so trains are grouped by `line_text` or `mode`.
+
+**Built:** `sql/gold/dim_line.sql`, in test since 2026-12-04 (20,184 rows).
 
 **Hierarchy:** mode → operator → line.
 
@@ -188,7 +192,7 @@ Same pattern as Silver: SQL templates, idempotent, rebuildable.
 | `dim_date`, `dim_time` | full, generated once (`sequence`) | once |
 | `dim_municipality` | full rebuild | when the BFS reference changes |
 | `dim_stop` | full rebuild | after the weekly `service_points` load |
-| `dim_line` | incremental: insert new operator/line/product combinations (`MERGE`) | daily |
+| `dim_line` | full rebuild from Silver (keys are hashes of the natural key, so they stay stable) | daily |
 | `dim_weather` | incremental per day: `DELETE` + `INSERT` for the day | daily, after `silver-weather` |
 | `fact_stop_event` | **incremental per operating day**: `DELETE` + `INSERT` for the day | daily, after `silver-istdaten` |
 | `fact_punctuality_hourly` | incremental per day from `fact_stop_event` | daily, after the fact |
