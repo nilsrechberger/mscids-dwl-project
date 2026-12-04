@@ -28,6 +28,23 @@ terraform -chdir=infra plan -var-file=environments/test.tfvars.example
 
 The example variables contain no credentials and the placeholder bucket name must not be applied.
 
+## Working in CloudShell
+
+The team plans and applies from AWS CloudShell (us-east-1). Everyone signs in through the same SSO role session, so the CloudShell home directory (1 GB, persistent) is shared: one repository clone, one set of variable files, one Terraform working directory per environment. Announce every `plan`/`apply` in the team chat, because two people working at the same time see each other's files and state.
+
+- **Variables:** `environments/test.tfvars` and `environments/prod.tfvars` exist only in CloudShell (gitignored). Templates: `test.tfvars.example`, `prod.tfvars.example`.
+- **State:** one S3 backend per environment, key `terraform/<environment>/terraform.tfstate` in the state bucket, locked with `use_lockfile`.
+- **Terraform binary:** install it outside the home directory (for example `/usr/local/bin`) and reinstall it from `~/.bashrc`, because everything outside the home is reset when CloudShell restarts. The AWS provider alone takes about 770 MB of the 1 GB home.
+- **Select the environment** before every `plan`/`apply` and check the printed bucket:
+
+  ```bash
+  source infra/scripts/use-env.sh test   # or: prod
+  ```
+
+  `test` uses `infra/.terraform`; `prod` uses its own `TF_DATA_DIR` (`$HOME/tf-data-prod`) and reuses the test providers as plugin cache. If the directory is not initialised yet, the script prints the matching `terraform init` command.
+- **Plans** go to `/tmp` (for example `terraform -chdir=infra plan -var-file=environments/prod.tfvars -out=/tmp/prod.plan`), never to the home directory.
+- **Images** are pinned by digest. Prod runs the digest tested in test (promoted with `docker pull`/`tag`/`push`); see [`runtime.md`](runtime.md).
+
 ## Data-lake key contract
 
 Run-based objects use the application contract:

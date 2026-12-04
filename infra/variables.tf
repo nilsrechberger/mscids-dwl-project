@@ -47,10 +47,14 @@ variable "raw_noncurrent_expiration_days" {
 }
 
 variable "lambda_image_uri" {
-  description = "Fully qualified ECR image URI. Leave null to provision only the ECR repository and IAM resources."
+  description = "Fully qualified ECR image URI pinned by digest (<repository-url>@sha256:<digest>). Leave null to provision only the ECR repository and IAM resources."
   type        = string
   default     = null
   nullable    = true
+  validation {
+    condition     = var.lambda_image_uri == null || can(regex("^[0-9]{12}\\.dkr\\.ecr\\.[a-z0-9-]+\\.amazonaws\\.com/[a-z0-9._/-]+@sha256:[0-9a-f]{64}$", var.lambda_image_uri))
+    error_message = "lambda_image_uri must be an ECR image pinned by digest: <account>.dkr.ecr.<region>.amazonaws.com/<repository>@sha256:<64 hex>. Tags are not accepted, so test and prod run exactly the promoted image."
+  }
 }
 
 variable "lambda_architecture" {
