@@ -1,0 +1,30 @@
+# prod uses the same image digest as test (promoted with docker pull/tag/push).
+project_name                   = "mscids-dwl"
+environment                    = "prod"
+aws_region                    = "us-east-1"
+data_bucket_name              = "replace-with-globally-unique-data-bucket"
+state_bucket_name             = "replace-with-globally-unique-state-bucket"
+create_state_bucket           = false
+# Must match the image platform: x86_64 <-> linux/amd64 (default), arm64 <-> linux/arm64
+# lambda_architecture         = "x86_64"
+# Set after pushing an immutable image to ECR, always pinned by digest (tags are rejected):
+# lambda_image_uri             = "123456789012.dkr.ecr.us-east-1.amazonaws.com/mscids-dwl-prod-loader@sha256:<64-hex-digest>"
+# Immutable reference snapshot used by municipality_weather:
+# municipality_weather_points_uri = "s3://replace-with-globally-unique-data-bucket/reference/municipality_weather/points-v1.csv"
+# Non-secret municipality_weather runtime settings:
+# lambda_environment = {
+#   MUNICIPALITY_WEATHER_API_ENDPOINT = "https://archive-api.open-meteo.com/v1/archive"
+#   MUNICIPALITY_WEATHER_START_DATE   = "2026-11-15"
+#   MUNICIPALITY_WEATHER_END_DATE     = "2026-11-15"
+#   MUNICIPALITY_WEATHER_BATCH_SIZE   = "50"
+#   MUNICIPALITY_XLSX                 = "https://www.agvchapp.bfs.admin.ch/de/state/results/xls?SnapshotDate=01.01.2026"
+# }
+# Secrets Manager secret with the CKAN API key (create it manually, never put the value here):
+# ckan_api_key_secret_arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:mscids-dwl/prod/ckan-api-key-AbCdEf"
+# Alarm e-mails (each address confirms its SNS subscription mail) and monthly budget:
+# alarm_emails       = ["alice@example.com", "bob@example.com"]
+# monthly_budget_usd = 100
+# istdaten_sync_max_concurrency = 2
+# prod runs on the daily schedule (test is a sandbox without schedule):
+# eventbridge_schedule_enabled    = true
+# eventbridge_schedule_expression = "cron(0 6 * * ? *)"
