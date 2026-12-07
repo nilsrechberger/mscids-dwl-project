@@ -117,4 +117,18 @@ Expected arrivals = stop events with a scheduled arrival, not cancelled and not 
 
 ### KR3 – Pipeline runs
 
-Open: share of successful scheduled runs from the Step Functions history.
+Step Functions executions in prod, counted in CloudShell on 2026-12-07 (`aws stepfunctions list-executions` per state machine; command in [`sql/analysis/rq4_data_quality.sql`](../sql/analysis/rq4_data_quality.sql), note at the end). Prod runs on a schedule since 2026-11-22; Step Functions keeps finished executions for 90 days, so the history covers the whole prod period so far.
+
+| State machine | Trigger | Period | Runs | Succeeded |
+|---|---|---|---|---|
+| `istdaten-sync` | daily | 2026-11-22 to 2026-12-07 | 17 | 17 |
+| `loader` (weather) | daily | 2026-11-22 to 2026-12-07 | 16 | 16 |
+| `silver-istdaten` | daily | 2026-11-27 to 2026-12-07 | 11 | 11 |
+| `silver-weather` | after the loads | 2026-12-01 to 2026-12-07 | 8 | 8 |
+| **Scheduled total** | | | **52** | **52 (100 %)** |
+| `istdaten-archive` | manual backfill | 2026-11-26 | 1 | 1 |
+| `weather-backfill` | manual backfill | since 2026-11-26 | 1 | still running (until about 2026-12-11) |
+
+Every day of the period has its run, so no scheduled run was missed either. Limitation: the period is short (16 days), so the result shows that the pipeline works, not that it is reliable over months. Count again before the final report.
+
+**Status:** reached (100 % ≥ 95 %).
