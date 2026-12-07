@@ -1,5 +1,5 @@
 -- Gold dimension dim_stop: one row per stop number (first 7 digits of the
--- BPUIC) that occurs in silver.istdaten, plus the unknown member -1.
+-- BPUIC, or derived from the SLOID, see notes) that occurs in silver.istdaten, plus the unknown member -1.
 -- Design: docs/gold_star_schema.md, section 4.4.
 --
 -- Written for the test environment (workgroup mscids-dwl-test, built from
@@ -11,6 +11,11 @@
 -- - Driven by the stops in the Ist-Daten, so every stop event finds its stop;
 --   attributes come from the latest atlas version (constant territory 2026,
 --   decision D7). Stops without an atlas entry keep the Ist-Daten name.
+-- - Stop number = first 7 digits of the BPUIC. Some operators deliver the
+--   SLOID in the BPUIC field instead (TL, MBC, VMCV and a few Bernmobil stops,
+--   2025-08 to mid 2025-10, about 10.7 M events): ch:1:sloid:92191 becomes
+--   8592191 (85 + number with 5 digits), which matches the atlas number.
+--   Before this fix all of them fell on the stop "ch:1:sl" (abroad).
 -- - municipality_sk is the hash of the BFS number, computed exactly like in
 --   dim_municipality. BFS numbers outside 1-6999 (Liechtenstein 7001-7011,
 --   Buesingen 7101, Campione 7301) and missing numbers get -1 (abroad).
@@ -64,8 +69,10 @@ SELECT from_big_endian_64(xxhash64(to_utf8(ev.stop_number)))          AS stop_sk
        NOT coalesce(sp.municipality_gdenr BETWEEN 1 AND 6999, false)  AS is_abroad,
        sp.number IS NOT NULL                                          AS in_service_points
 FROM (
-    SELECT substr(stop_id_bpuic, 1, 7) AS stop_number,
-           max(stop_name)              AS stop_name
+    SELECT CASE WHEN stop_id_bpuic LIKE 'ch:%'
+                THEN '85' || lpad(split_part(stop_id_bpuic, ':', 4), 5, '0')
+                ELSE substr(stop_id_bpuic, 1, 7) END AS stop_number,
+           max(stop_name)                          AS stop_name
     FROM mscids_dwl_test_silver.istdaten
     GROUP BY 1
 ) ev
