@@ -170,3 +170,18 @@ WHERE operating_date BETWEEN DATE '2025-08-01' AND DATE '2026-12-06'
 GROUP BY 1, 2
 HAVING count_if(stop_id_bpuic LIKE 'ch:%') > 0
 ORDER BY 1, bpuic_contains_sloid DESC;
+
+
+-- KR3 is not measured in Athena. Count the Step Functions executions per
+-- state machine and status in CloudShell (prod; executions are kept 90 days):
+--
+-- for sm in $(aws stepfunctions list-state-machines \
+--              --query "stateMachines[?contains(name, '-prod-')].stateMachineArn" --output text); do
+--   name=${sm##*:}
+--   echo "=== $name"
+--   aws stepfunctions list-executions --state-machine-arn "$sm" \
+--       --query "executions[].[status, startDate]" --output text \
+--     | awk '{count[$1]++; if (min=="" || $2<min) min=$2; if ($2>max) max=$2}
+--            END {for (s in count) printf "  %-10s %5d\n", s, count[s];
+--                 printf "  from %s\n  to   %s\n", substr(min,1,10), substr(max,1,10)}'
+-- done
