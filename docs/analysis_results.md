@@ -2,6 +2,8 @@
 
 Results of the research questions on the prod Gold layer (`mscids_dwl_prod_gold`, see [gold_star_schema.md](gold_star_schema.md)). The queries are in [`sql/analysis/`](../sql/analysis); the result tables were saved as CSV outside the repository (project folder `analysis/`).
 
+> **Note (2026-12-07):** RQ4 found that about 10.7 M events of TL, MBC and VMCV (2025-08 to mid 2025-10) were counted as abroad, and about 0.7 M identical duplicates (TPG). Gold is fixed and will be rebuilt around 2026-12-12; the numbers of RQ2–RQ4 below are from before the fix and will be updated after the rebuild.
+
 **Data basis for all results:** operating days 2025-08-01 to 2026-12-06, 1.17 billion stop events without pass-through stops. Stops abroad (`municipality_sk = -1`) are excluded from every KPI. Punctual = arrival less than 180 s late among the arrivals with a usable, measured delay; early arrivals count as punctual. Average delay is given raw and with early arrivals set to 0 (D3).
 
 ## RQ2 – Least punctual municipalities and stability over time
@@ -85,3 +87,34 @@ Unit of analysis is the operating day: per day the average delay in rush hours m
 On working days the rush hours are clearly and significantly worse (about 23 s more average delay and 5.4 percentage points less punctuality, on almost nine of ten days). On weekends the effect disappears. Practically, the effect comes mainly from the evening peak (16:00–18:00), not from the morning. Cancellation rate per mode: see the table above.
 
 **Status:** reached.
+
+## RQ4 – Data quality
+
+**Question:** How far can RQ1–RQ3 be trusted?
+**Queries:** [`sql/analysis/rq4_data_quality.sql`](../sql/analysis/rq4_data_quality.sql) (run 2026-12-07, before the Gold fix of the same day; to be run again after the full rebuild).
+
+### KR1 – Stops assigned to a municipality
+
+Of the stops in the Swiss network (BPUIC prefix 85) that occur in the facts, 24,278 of 24,516 (**99.0 %**) are assigned to a Swiss municipality, with 99.4 % of their stop events. The rest are 178 stops in Liechtenstein and the enclaves (out of scope by design) and 60 stops without municipality; without Liechtenstein and the enclaves the share is 99.75 %. `rq4_stop_assignment.csv`.
+
+**Status:** reached.
+
+### KR2 – Usable measured delays
+
+Expected arrivals = stop events with a scheduled arrival, not cancelled and not a pass-through (first stops and cancelled stops cannot have a measured arrival). Swiss municipalities only.
+
+- **Overall: 93.4 %** of expected arrivals have a usable, measured delay (≥ 85 %: reached).
+- By mode: Tram 96.6 %, Train 96.2 %, Bus 92.8 %, Metro 92.3 %; below 85 %: Boat 62.2 %, Rack railway 58.3 % (`rq4_usable_mode_operator.csv`).
+- By operator: 72 of 203 operators are below 85 %, but they carry only 5.9 % of the expected arrivals. The largest are VB St. Gallen 54 %, BOGG Olten 67 %, Busbetrieb Aarau 63 %, Busland 2.9 %, Aargau Verkehr 68 %, Regiobus Gossau 43 % and Regionalbus Lenzburg 66 %; three boat operators (Lake Lucerne, two BLS units) have no measured arrival at all.
+- By municipality: median 97.0 %, but 215 of 2,055 municipalities are below 85 % and 46 below 50 % (7.3 % of the expected arrivals). They cluster where the weak bus operators run: Emmental (30 municipalities), Lenzburg, Olten, Gösgen, Zofingen, Morges (`rq4_usable_municipality.csv`). Rankings of these municipalities (RQ2) rest on a part of the traffic only.
+
+**Duplicates.** A key of operating day, trip and stop occurs more than once for 9.8 M keys (19.4 M extra rows, 1.66 %); with the same scheduled times as well for 1.96 M extra rows (0.17 %). Gold equals Silver row for row in every month, so nothing comes from the Gold build. Two causes:
+
+1. **SLOID in the BPUIC field** (most "duplicates" of TL, MBC, VMCV): from 2025-08 to mid 2025-10 these operators deliver `ch:1:sloid:<n>` instead of the BPUIC (TL 100 % in August and September, 42 % in October; about 10.7 M events). The Gold stop key took the first 7 characters, so all these stops fell on one "stop" `ch:1:sl` abroad, and different stops of a trip at the same minute looked like copies. These events were also missing from the municipality rankings (RQ2) and caused the higher share abroad in 2025-08..10. Fixed in Gold on 2026-12-07 (stop number `85` + number with 5 digits, matches 99.99 %).
+2. **Real duplicates** in the source: about 0.7 M completely identical copies at Transports Publics Genevois (all months, up to 4 copies), small numbers at other operators. Loaded once from the next rebuild on. Copies with a different measured delay (same vehicle where the circulation ID is filled, e.g. VBZ, Zugerland, PostAuto) are kept and reported here.
+
+**Status:** usable share reached; duplicates not reached in the source, handled in Gold (numbers after the rebuild follow).
+
+### KR3 – Pipeline runs
+
+Open: share of successful scheduled runs from the Step Functions history.

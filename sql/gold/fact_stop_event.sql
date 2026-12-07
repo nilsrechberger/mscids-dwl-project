@@ -14,12 +14,19 @@
 -- Keys:
 -- - date_sk from operating_date; time_sk from the hour of the scheduled
 --   arrival, else the scheduled departure (first stops), -1 without any time.
--- - stop_sk and line_sk are the same hashes as in dim_stop and dim_line.
+-- - stop_sk and line_sk are the same hashes as in dim_stop and dim_line. The
+--   stop number is derived exactly like in dim_stop (BPUIC, or 85 + number
+--   from a SLOID in the BPUIC field; fix of 2026-12-07).
 -- - municipality_sk via dim_stop (current municipality, decision D7).
 -- - weather_sk: weather of the municipality in the hour of the event (local
 --   time); -1 abroad, without time, for the repeated October hour, and for the
 --   two municipalities without weather point (Cama, Busswil bei Melchnau).
--- Test 2026-11-20..24 (checked 2026-12-04): 11,650,951 rows (= Silver),
+-- Duplicates: rows that repeat a stop event completely (same day, trip, stop,
+-- line, scheduled times, delays and cancel flag) are loaded once (copy_no = 1).
+-- In prod about 0.8 M keys, almost all Transports Publics Genevois (found in
+-- RQ4, docs/analysis_results.md). Fact rows are therefore slightly fewer than
+-- Silver rows. Copies that differ in the measured delay are all kept.
+-- Test 2026-11-20..24 (checked 2026-12-04, before the dedup): 11,650,951 rows (= Silver),
 -- 15 without hour, 245,809 abroad, 1,557 Swiss events without weather
 -- (1,544 Cama/Busswil, 13 without time), 0 unknown lines, 84.8 % punctual.
 
@@ -62,19 +69,36 @@ WHERE operating_date BETWEEN DATE '2026-11-20' AND DATE '2026-11-24';
 
 -- 3) ... and insert it from Silver.
 INSERT INTO mscids_dwl_test_gold.fact_stop_event
-WITH e AS (
+WITH src AS (
     SELECT i.*,
-           coalesce(i.scheduled_arrival, i.scheduled_departure) AS event_time,
+           CASE WHEN i.stop_id_bpuic LIKE 'ch:%'
+                THEN '85' || lpad(split_part(i.stop_id_bpuic, ':', 4), 5, '0')
+                ELSE substr(i.stop_id_bpuic, 1, 7) END AS stop_number
+    FROM mscids_dwl_test_silver.istdaten i
+    WHERE i.operating_date BETWEEN DATE '2026-11-20' AND DATE '2026-11-24'
+),
+dedup AS (
+    SELECT src.*,
+           row_number() OVER (
+               PARTITION BY operating_date, trip_id, stop_number, operator_id, line_id,
+                            scheduled_arrival, scheduled_departure,
+                            arrival_delay_seconds, departure_delay_seconds, is_cancelled
+               ORDER BY source_run_id) AS copy_no
+    FROM src
+),
+e AS (
+    SELECT d.*,
+           coalesce(d.scheduled_arrival, d.scheduled_departure) AS event_time,
            s.municipality_sk,
            s.gdenr
-    FROM mscids_dwl_test_silver.istdaten i
+    FROM dedup d
     LEFT JOIN mscids_dwl_test_gold.dim_stop s
-           ON s.stop_number = substr(i.stop_id_bpuic, 1, 7)
-    WHERE i.operating_date BETWEEN DATE '2026-11-20' AND DATE '2026-11-24'
+           ON s.stop_number = d.stop_number
+    WHERE d.copy_no = 1
 )
 SELECT CAST(date_format(e.operating_date, '%Y%m%d') AS integer)              AS date_sk,
        coalesce(hour(e.event_time), -1)                                      AS time_sk,
-       coalesce(from_big_endian_64(xxhash64(to_utf8(substr(e.stop_id_bpuic, 1, 7)))), -1) AS stop_sk,
+       coalesce(from_big_endian_64(xxhash64(to_utf8(e.stop_number))), -1)        AS stop_sk,
        coalesce(e.municipality_sk, -1)                                       AS municipality_sk,
        from_big_endian_64(xxhash64(to_utf8(
            coalesce(e.operator_id, '') || '|' || coalesce(e.line_id, '') || '|' ||
@@ -102,8 +126,10 @@ LEFT JOIN mscids_dwl_test_gold.dim_weather w
       AND NOT w.is_repeated_local_hour;
 
 
--- 4) Check: rows = Silver, few -1 keys, all lines known, punctuality plausible.
+-- 4) Check: rows = Silver minus identical copies, few -1 keys, no stop
+--    "ch:1:sl" left, all lines known, punctuality plausible.
 SELECT count(*)                                         AS fact_rows,
+       count_if(f.stop_sk = from_big_endian_64(xxhash64(to_utf8('ch:1:sl')))) AS sloid_stop_left,
        count_if(time_sk = -1)                           AS without_hour,
        count_if(municipality_sk = -1)                   AS abroad,
        count_if(weather_sk = -1)                        AS without_weather,

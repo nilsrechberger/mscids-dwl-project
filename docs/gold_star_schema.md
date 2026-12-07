@@ -241,7 +241,9 @@ Checks run in Athena (prod, Silver) on 2026-12-03.
 | Municipalities without weather point | Cama (3831) and Busswil bei Melchnau (325) exist in the BFS register 2026 but not in the weather points `points-v1`; 1,544 events in the 5 test days (0.01 %) | `weather_sk = -1`; accepted and reported as limitation |
 | DST | The repeated hour 02:00 on the last Sunday of October maps to two weather rows | Weather join excluded for that hour (`weather_sk = -1`) |
 | Timetable changes | 2025-12-14 and 2026-12-13 | Compare within one `timetable_period` |
-| Scope of the source | Share of stops abroad: 7.8 % (2025-08), 8.6 % (2025-09), 4.9 % (2025-10), then 2.2 % from 2025-11 (monthly archives vs. daily CKAN data) | National and municipality KPIs always without abroad (`municipality_sk <> -1`) |
+| Share abroad | 7.8 % (2025-08), 8.6 % (2025-09), 4.9 % (2025-10), then 2.2 % from 2025-11. Correction 2026-12-07: the excess in 2025-08..10 is not the scope of the monthly archives but the SLOID in the BPUIC field (next row) | National and municipality KPIs always without abroad (`municipality_sk <> -1`) |
+| SLOID in the BPUIC field | TL, MBC and VMCV (and a few Bernmobil stops) deliver `ch:1:sloid:<n>` instead of the BPUIC, 2025-08 to mid 2025-10, about 10.7 M events. The first 7 characters (`ch:1:sl`) put all of them on one "stop" abroad, and different stops of a trip looked like duplicates | Fixed in `dim_stop` and `fact_stop_event` (2026-12-07): stop number `85` + number with 5 digits, matches the atlas for 99.99 % of these events; applied with the next full rebuild |
+| Duplicate stop events | About 0.8 M stop events repeated completely (same day, trip, stop, line, scheduled times, delays), almost all Transports Publics Genevois, from the source | Loaded once in `fact_stop_event` (fix 2026-12-07); copies with different measured delays are kept and reported in RQ4 |
 
 ## 8. Decisions
 
@@ -295,9 +297,11 @@ Loaded in six date ranges (2025-08..10, 2025-11..2026-01, 2026-02..04, 2026-05..
 
 **Weather still incomplete:** on 2026-12-07 Silver weather covers 2025-08 to 2026-06 and from 2026-11-21; July to October 2026 follow with the backfill (until about 2026-12-11). Events in these months have `weather_sk = -1` for now.
 
-**Rebuild after the backfill** (all in prod, each statement on its own):
-1. `dim_weather`: `DELETE FROM mscids_dwl_prod_gold.dim_weather;` then the `INSERT` of `sql/gold/dim_weather.sql`.
-2. `fact_stop_event` and `fact_punctuality_hourly` for the affected ranges (at least 2026-05..07, 2026-08..10, from 2026-11): for each range first the `DELETE … WHERE operating_date BETWEEN …`, then the `INSERT` with the same range. Order: first `fact_stop_event`, then `fact_punctuality_hourly`.
-3. Check the share of events without weather per month (should be about 2.2 %, the share abroad).
+**Full rebuild after the backfill** (all in prod, each statement on its own). Because of the stop key fix and the dedup of 2026-12-07 (section 7), all six ranges are reloaded, not only the months with new weather:
+1. Test first: run the new `dim_stop` and `fact_stop_event` statements in test (5 days) and check them.
+2. `dim_stop` and `dim_weather`: `DELETE` the whole table, then the `INSERT` of `sql/gold/dim_stop.sql` and `sql/gold/dim_weather.sql`.
+3. `fact_stop_event` and then `fact_punctuality_hourly` for all six ranges: for each range first the `DELETE … WHERE operating_date BETWEEN …`, then the `INSERT` with the same range.
+4. Checks: no events on the stop `ch:1:sl`; share abroad about 2 % in every month (also 2025-08..10); share of events without weather per month about the share abroad; totals of `fact_punctuality_hourly` equal `fact_stop_event`.
+5. Run the analysis queries of `sql/analysis/` again and update the numbers in `docs/analysis_results.md`.
 
 **Not yet automated:** new days are not loaded into Gold automatically. Until a Gold state machine exists (handover section 6), reload the latest range before an analysis.
