@@ -1,6 +1,6 @@
-# Gold layer: star schema (draft)
+# Gold layer: star schema
 
-**Status:** draft, owner Joel (Terraform changes reviewed and applied by Timo). Nothing here is built yet.
+**Status:** built in test (2026-12-04) and prod (2026-12-07), owner Joel (Terraform changes reviewed and applied by Timo). Prod weather is incomplete until the backfill ends (section 10).
 **Based on:** Silver tables `istdaten`, `service_points`, `weather_hourly` (handover 01.12.2026), the proposal (RQ1–RQ4, BI1–BI5) and data checks in Athena on 03.12.2026 (section 7).
 
 ## 1. Purpose
@@ -241,6 +241,7 @@ Checks run in Athena (prod, Silver) on 2026-12-03.
 | Municipalities without weather point | Cama (3831) and Busswil bei Melchnau (325) exist in the BFS register 2026 but not in the weather points `points-v1`; 1,544 events in the 5 test days (0.01 %) | `weather_sk = -1`; accepted and reported as limitation |
 | DST | The repeated hour 02:00 on the last Sunday of October maps to two weather rows | Weather join excluded for that hour (`weather_sk = -1`) |
 | Timetable changes | 2025-12-14 and 2026-12-13 | Compare within one `timetable_period` |
+| Scope of the source | Share of stops abroad: 7.8 % (2025-08), 8.6 % (2025-09), 4.9 % (2025-10), then 2.2 % from 2025-11 (monthly archives vs. daily CKAN data) | National and municipality KPIs always without abroad (`municipality_sk <> -1`) |
 
 ## 8. Decisions
 
@@ -273,3 +274,30 @@ Checks run in Athena (prod, Silver) on 2026-12-03.
 - **O1 District reference (done 2026-12-04):** the BFS register from `raw/municipality/` is converted with `scripts/build_municipality_districts.py` into `reference/municipality_districts/districts-v1.csv` (test; prod follows with the prod build) and read by the external table `ref_municipality_districts` in the Gold database.
 - **O2 Gold database:** `mscids_dwl_<env>_gold` and the S3 prefix `gold/` must be added in Terraform (`infra/`), like `infra/silver.tf`; Timo reviews and applies.
 - **O3 Data from 2027:** after the municipality mergers of 2027-01-01, the latest atlas versions will carry new BFS numbers without weather point; only relevant if data after 2026-12-31 is analysed (`gdenr_mapping`, handover section 5).
+
+## 10. Prod build (2026-12-07)
+
+Built with the statements of `sql/gold/` (database `mscids_dwl_prod_gold`, workgroup `mscids-dwl-prod`); the reference CSV is in `reference/municipality_districts/` of the prod bucket.
+
+| Table | Rows |
+|---|---|
+| `dim_date` | 883 |
+| `dim_time` | 25 |
+| `dim_line` | 57,377 |
+| `dim_operator_mode` | 227 |
+| `dim_stop` | 25,761 (1,483 abroad, 2,055 Swiss municipalities) |
+| `dim_weather` | 17,396,400 (2,071 points) |
+| `dim_municipality` | 2,111 (2,071 with weather point, 2,055 with stop) |
+| `fact_stop_event` | 1,169,676,412 events excl. pass-through; 2025-08-01 to 2026-12-06, every day once |
+| `fact_punctuality_hourly` | 32,328,792 (36.2 events per row, totals equal `fact_stop_event`, 86.5 % punctual incl. abroad) |
+
+Loaded in six date ranges (2025-08..10, 2025-11..2026-01, 2026-02..04, 2026-05..07, 2026-08..10, from 2026-11) because Athena writes at most 100 partitions per statement. One range of `fact_stop_event` scans about 21 GB and takes about 30 s.
+
+**Weather still incomplete:** on 2026-12-07 Silver weather covers 2025-08 to 2026-06 and from 2026-11-21; July to October 2026 follow with the backfill (until about 2026-12-11). Events in these months have `weather_sk = -1` for now.
+
+**Rebuild after the backfill** (all in prod, each statement on its own):
+1. `dim_weather`: `DELETE FROM mscids_dwl_prod_gold.dim_weather;` then the `INSERT` of `sql/gold/dim_weather.sql`.
+2. `fact_stop_event` and `fact_punctuality_hourly` for the affected ranges (at least 2026-05..07, 2026-08..10, from 2026-11): for each range first the `DELETE … WHERE operating_date BETWEEN …`, then the `INSERT` with the same range. Order: first `fact_stop_event`, then `fact_punctuality_hourly`.
+3. Check the share of events without weather per month (should be about 2.2 %, the share abroad).
+
+**Not yet automated:** new days are not loaded into Gold automatically. Until a Gold state machine exists (handover section 6), reload the latest range before an analysis.
