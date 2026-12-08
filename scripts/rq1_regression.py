@@ -35,10 +35,14 @@ CONTROLS = "C(hour) + C(day_of_week) + C(mode)"
 
 MODELS = {
     "M1": f"avg_delay_s ~ precipitation_mm + wind_10kmh + is_frost + {CONTROLS}",
-    "M2": (f"avg_delay_s ~ precipitation_mm + wind_10kmh + is_frost + snowfall_cm"
-           f" + {CONTROLS} + C(canton_abbreviation)"),
-    "M3": (f"avg_delay_s ~ C(precipitation_class, Treatment('dry'))"
-           f" + C(wind_class, Treatment('calm')) + is_frost + {CONTROLS}"),
+    "M2": (
+        f"avg_delay_s ~ precipitation_mm + wind_10kmh + is_frost + snowfall_cm"
+        f" + {CONTROLS} + C(canton_abbreviation)"
+    ),
+    "M3": (
+        f"avg_delay_s ~ C(precipitation_class, Treatment('dry'))"
+        f" + C(wind_class, Treatment('calm')) + is_frost + {CONTROLS}"
+    ),
 }
 
 WEATHER_TERMS = ("precipitation", "wind", "is_frost", "snowfall")
@@ -59,9 +63,20 @@ def load(path: Path) -> pd.DataFrame:
     df = pd.read_csv(path)
     df["is_frost"] = df["is_frost"].astype(str).str.lower().eq("true").astype(int)
     df["wind_10kmh"] = df["wind_speed_10m_kmh"] / 10.0
-    needed = ["avg_delay_s", "usable_arrivals", "precipitation_mm", "wind_10kmh",
-              "snowfall_cm", "hour", "day_of_week", "mode", "gdenr",
-              "canton_abbreviation", "precipitation_class", "wind_class"]
+    needed = [
+        "avg_delay_s",
+        "usable_arrivals",
+        "precipitation_mm",
+        "wind_10kmh",
+        "snowfall_cm",
+        "hour",
+        "day_of_week",
+        "mode",
+        "gdenr",
+        "canton_abbreviation",
+        "precipitation_class",
+        "wind_class",
+    ]
     before = len(df)
     df = df.dropna(subset=needed)
     df = df[df["usable_arrivals"] > 0]
@@ -72,7 +87,8 @@ def load(path: Path) -> pd.DataFrame:
 
 def fit(df: pd.DataFrame, formula: str):
     return smf.wls(formula, data=df, weights=df["usable_arrivals"]).fit(
-        cov_type="cluster", cov_kwds={"groups": df["gdenr"]})
+        cov_type="cluster", cov_kwds={"groups": df["gdenr"]}
+    )
 
 
 def main() -> None:
@@ -83,9 +99,11 @@ def main() -> None:
     out.mkdir(parents=True, exist_ok=True)
 
     df = load(src)
-    print(f"{len(df):,} cells, {df['usable_arrivals'].sum():,} usable arrivals, "
-          f"{df['gdenr'].nunique():,} municipalities, "
-          f"{df['calendar_date'].nunique():,} days")
+    print(
+        f"{len(df):,} cells, {df['usable_arrivals'].sum():,} usable arrivals, "
+        f"{df['gdenr'].nunique():,} municipalities, "
+        f"{df['calendar_date'].nunique():,} days"
+    )
 
     rows, texts = [], []
     for name, formula in MODELS.items():
@@ -94,22 +112,26 @@ def main() -> None:
         for term in res.params.index:
             if not any(w in term for w in WEATHER_TERMS):
                 continue
-            rows.append({
-                "model": name,
-                "term": LABELS.get(term, term),
-                "effect_s": round(res.params[term], 2),
-                "std_error": round(res.bse[term], 2),
-                "ci95_low_s": round(ci.loc[term, 0], 2),
-                "ci95_high_s": round(ci.loc[term, 1], 2),
-                "p_value": res.pvalues[term],
-                "cells": int(res.nobs),
-                "r2": round(res.rsquared, 4),
-                "adj_r2": round(res.rsquared_adj, 4),
-            })
-        texts.append(f"===== {name}: {formula}\n"
-                     f"cells {int(res.nobs):,}, R2 {res.rsquared:.4f}, "
-                     f"adj. R2 {res.rsquared_adj:.4f}, "
-                     f"clusters {df['gdenr'].nunique():,}\n\n{res.summary()}\n")
+            rows.append(
+                {
+                    "model": name,
+                    "term": LABELS.get(term, term),
+                    "effect_s": round(res.params[term], 2),
+                    "std_error": round(res.bse[term], 2),
+                    "ci95_low_s": round(ci.loc[term, 0], 2),
+                    "ci95_high_s": round(ci.loc[term, 1], 2),
+                    "p_value": res.pvalues[term],
+                    "cells": int(res.nobs),
+                    "r2": round(res.rsquared, 4),
+                    "adj_r2": round(res.rsquared_adj, 4),
+                }
+            )
+        texts.append(
+            f"===== {name}: {formula}\n"
+            f"cells {int(res.nobs):,}, R2 {res.rsquared:.4f}, "
+            f"adj. R2 {res.rsquared_adj:.4f}, "
+            f"clusters {df['gdenr'].nunique():,}\n\n{res.summary()}\n"
+        )
 
     table = pd.DataFrame(rows)
     table["p_value"] = table["p_value"].map(lambda p: f"{p:.2e}")
@@ -118,7 +140,9 @@ def main() -> None:
 
     with pd.option_context("display.width", 160, "display.max_columns", 20):
         print(table.to_string(index=False))
-    print(f"\nWritten: {out / 'rq1_regression.csv'}, {out / 'rq1_regression_summary.txt'}")
+    print(
+        f"\nWritten: {out / 'rq1_regression.csv'}, {out / 'rq1_regression_summary.txt'}"
+    )
 
 
 if __name__ == "__main__":
