@@ -89,6 +89,9 @@ ORDER BY usable_pct;
 -- 4) KR2: duplicates. Same key = day, trip, stop; exact = also same scheduled
 --    times. 2026-12-07 (before the fix): 1,169,739,489 events, 9,835,459 keys
 --    repeated, 19,385,453 extra rows, 1,957,431 exact duplicate rows.
+--    2026-12-08 (after the rebuild with dedup): 1,171,516,379 events, 8,538,530
+--    keys repeated, 8,565,723 extra rows, 129,522 rows with the same times
+--    (copies with a different measured delay, kept on purpose).
 WITH k AS (
     SELECT operating_date,
            trip_id,

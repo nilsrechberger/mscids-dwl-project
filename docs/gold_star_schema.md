@@ -297,11 +297,24 @@ Loaded in six date ranges (2025-08..10, 2025-11..2026-01, 2026-02..04, 2026-05..
 
 **Weather still incomplete:** on 2026-12-07 Silver weather covers 2025-08 to 2026-06 and from 2026-11-21; July to October 2026 follow with the backfill (until about 2026-12-11). Events in these months have `weather_sk = -1` for now.
 
-**Full rebuild after the backfill** (all in prod, each statement on its own). Because of the stop key fix and the dedup of 2026-12-07 (section 7), all six ranges are reloaded, not only the months with new weather:
-1. Test first: run the new `dim_stop` and `fact_stop_event` statements in test (5 days) and check them.
-2. `dim_stop` and `dim_weather`: `DELETE` the whole table, then the `INSERT` of `sql/gold/dim_stop.sql` and `sql/gold/dim_weather.sql`.
-3. `fact_stop_event` and then `fact_punctuality_hourly` for all six ranges: for each range first the `DELETE … WHERE operating_date BETWEEN …`, then the `INSERT` with the same range.
-4. Checks: no events on the stop `ch:1:sl`; share abroad about 2 % in every month (also 2025-08..10); share of events without weather per month about the share abroad; totals of `fact_punctuality_hourly` equal `fact_stop_event`.
-5. Run the analysis queries of `sql/analysis/` again and update the numbers in `docs/analysis_results.md`.
+**Full rebuild 2026-12-08** (stop key fix and dedup of 2026-12-07, section 7). All dimensions except `dim_date` and `dim_time` were rebuilt, `dim_line` and `dim_operator_mode` too (`fact_punctuality_hourly` joins `dim_line`, so lines of new days must be in it), then all six ranges of both facts:
+
+| Table | Rows after the rebuild |
+|---|---|
+| `dim_line` | 57,384 (606 with empty product → mode `Unknown`, 6,790 events) |
+| `dim_operator_mode` | 227 |
+| `dim_stop` | 25,766 (1,485 abroad, 2,055 Swiss municipalities; `ch:1:sl` gone) |
+| `dim_weather` | 18,986,929 (2,071 points; Silver weather 2025-08 to 2026-07 and from 2026-11-21) |
+| `dim_municipality` | 2,111 (2,071 with weather point, 2,055 with stop) |
+| `fact_stop_event` | 1,171,516,379; 2025-08-01 to 2026-12-07, every day once; 0 identical duplicates (2025-08..10: 117,344 copies removed) |
+| `fact_punctuality_hourly` | 32,517,167 (36.0 events per row, totals equal `fact_stop_event`, 86.5 % punctual incl. abroad) |
+
+Share abroad is now 1.9–2.2 % in every month (before: 5–9 % in 2025-08..10). Swiss events without weather: about 0.01 % per month where Silver has weather (Cama, Busswil bei Melchnau; plus the repeated October hour and trips after midnight on the last day before a weather gap). One range of `fact_stop_event` scanned about 1.3 GB and took about 40 s.
+
+**Second pass after the weather backfill** (August to October 2026; check whether 2026-11-01..20 is covered too):
+1. `dim_weather`: `DELETE` and `INSERT` (keys are a hash of municipality and UTC hour, so existing fact rows stay valid).
+2. `fact_stop_event` and `fact_punctuality_hourly` for the ranges 2026-08-01..2026-10-31 and 2026-11-01..**2026-12-07** (keep the end date, so the analysis period of RQ2–RQ4 does not change).
+3. Checks as above; Swiss events without weather about 0.01 % in every month.
+4. Run RQ1 (`sql/analysis/rq1_weather.sql`, `scripts/rq1_regression.py`) and refresh the Tableau extract.
 
 **Not yet automated:** new days are not loaded into Gold automatically. Until a Gold state machine exists (handover section 6), reload the latest range before an analysis.
