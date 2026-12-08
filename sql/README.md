@@ -39,6 +39,8 @@ Always restrict `dt`. One day of Ist-Daten scans about 0.7 GB (about 0.004 USD),
 - [`analysis/rq3_time_patterns.sql`](analysis/rq3_time_patterns.sql): RQ3 punctuality by hour × weekday and mode, rush hours vs. other hours with 95 % CI (results in [`docs/analysis_results.md`](../docs/analysis_results.md)).
 - [`analysis/rq4_data_quality.sql`](analysis/rq4_data_quality.sql): RQ4 assignment of stops, usable share per mode, operator and municipality, duplicates and the SLOID check (results in [`docs/analysis_results.md`](../docs/analysis_results.md)).
 
+Tableau connection, data model and extract refresh: [`docs/tableau_setup.md`](../docs/tableau_setup.md).
+
 ## Silver Ist-Daten
 
 `silver.istdaten` holds one row per stop event with English column names, typed values and the delay quality rules of [`scripts/delay_quality.py`](../scripts/delay_quality.py) (`delay_quality`, `*_delay_seconds`, `*_usable_for_real_delay` = valid and status `REAL`). Timestamps are Swiss local time without a time zone, as in the source. Every day is built from exactly one raw file, the newest loaded run of that day; `source_run_id` and `source_md5` link each row to it.
