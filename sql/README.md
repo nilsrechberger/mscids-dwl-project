@@ -34,7 +34,7 @@ Always restrict `dt`. One day of Ist-Daten scans about 0.7 GB (about 0.004 USD),
 - [`silver/istdaten_checks.sql`](silver/istdaten_checks.sql): checks and example analyses on `silver.istdaten`, plus the Iceberg maintenance statements.
 - [`silver/weather_checks.sql`](silver/weather_checks.sql): coverage, hours per day, value ranges, municipality numbers without a weather point and an example join of arrivals with the weather.
 - [`silver/stop_municipality.sql`](silver/stop_municipality.sql): stop -> municipality mapping, coverage checks and an example delay aggregation per municipality.
-- [`gold/`](gold): DDL, loads and checks of the Gold star schema (design in [`docs/gold_star_schema.md`](../docs/gold_star_schema.md)).
+- [`gold/`](gold): DDL, loads and checks of the Gold star schema, including the two Tableau marts in [`gold/fact_tableau_marts.sql`](gold/fact_tableau_marts.sql) (design in [`docs/gold_star_schema.md`](../docs/gold_star_schema.md)).
 - [`analysis/rq2_rankings.sql`](analysis/rq2_rankings.sql): RQ2 municipality and district rankings and their stability (results in [`docs/analysis_results.md`](../docs/analysis_results.md)).
 - [`analysis/rq3_time_patterns.sql`](analysis/rq3_time_patterns.sql): RQ3 punctuality by hour × weekday and mode, rush hours vs. other hours with 95 % CI (results in [`docs/analysis_results.md`](../docs/analysis_results.md)).
 - [`analysis/rq4_data_quality.sql`](analysis/rq4_data_quality.sql): RQ4 assignment of stops, usable share per mode, operator and municipality, duplicates and the SLOID check (results in [`docs/analysis_results.md`](../docs/analysis_results.md)).
