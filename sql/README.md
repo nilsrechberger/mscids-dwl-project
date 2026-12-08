@@ -37,6 +37,7 @@ Always restrict `dt`. One day of Ist-Daten scans about 0.7 GB (about 0.004 USD),
 - [`gold/`](gold): DDL, loads and checks of the Gold star schema (design in [`docs/gold_star_schema.md`](../docs/gold_star_schema.md)).
 - [`analysis/rq2_rankings.sql`](analysis/rq2_rankings.sql): RQ2 municipality and district rankings and their stability (results in [`docs/analysis_results.md`](../docs/analysis_results.md)).
 - [`analysis/rq3_time_patterns.sql`](analysis/rq3_time_patterns.sql): RQ3 punctuality by hour × weekday and mode, rush hours vs. other hours with 95 % CI (results in [`docs/analysis_results.md`](../docs/analysis_results.md)).
+- [`analysis/rq1_weather.sql`](analysis/rq1_weather.sql): RQ1 weather coverage, punctuality per weather class, rainy vs. dry hours within municipalities with 95 % CI, and the export for the regression in [`scripts/rq1_regression.py`](../scripts/rq1_regression.py) (results in [`docs/analysis_results.md`](../docs/analysis_results.md)).
 - [`analysis/rq4_data_quality.sql`](analysis/rq4_data_quality.sql): RQ4 assignment of stops, usable share per mode, operator and municipality, duplicates and the SLOID check (results in [`docs/analysis_results.md`](../docs/analysis_results.md)).
 
 Tableau connection, data model and extract refresh: [`docs/tableau_setup.md`](../docs/tableau_setup.md).
