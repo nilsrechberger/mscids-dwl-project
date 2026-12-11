@@ -8,8 +8,8 @@
 --
 -- Runs on the prod Gold layer (workgroup mscids-dwl-prod). All queries read
 -- the aggregate fact fact_punctuality_hourly (about 32 M rows) and exclude
--- stops abroad (municipality_sk = -1). Period 2025-08-01 to 2026-12-06,
--- halves split at 2026-04-04 (246 / 247 days). Run each statement on its own;
+-- stops abroad (municipality_sk = -1). Period 2025-08-01 to 2026-12-07,
+-- halves split at 2026-04-05 (247 / 247 days). Run each statement on its own;
 -- results were saved as CSV (file names in the comments).
 --
 -- Punctuality rate = punctual_arrivals / usable_arrivals (arrival < 180 s late,
@@ -94,7 +94,7 @@ ORDER BY rank_least_punctual;
 --    with >= 500 usable arrivals in both halves.
 WITH h AS (
     SELECT f.municipality_sk,
-           CASE WHEN f.operating_date < DATE '2026-04-04' THEN 1 ELSE 2 END AS half,
+           CASE WHEN f.operating_date < DATE '2026-04-05' THEN 1 ELSE 2 END AS half,
            sum(f.usable_arrivals)           AS usable_arrivals,
            sum(f.punctual_arrivals)         AS punctual_arrivals,
            sum(f.sum_arrival_delay_seconds) AS sum_delay
@@ -159,10 +159,10 @@ WITH b AS (
            sum(f.sum_arrival_delay_seconds)                                       AS sum_delay,
            sum(f.sum_positive_delay_seconds)                                      AS sum_positive_delay,
            sum(f.cancelled_events)                                                AS cancelled_events,
-           sum(IF(f.operating_date <  DATE '2026-04-04', f.usable_arrivals,   0)) AS usable_1,
-           sum(IF(f.operating_date <  DATE '2026-04-04', f.punctual_arrivals, 0)) AS punctual_1,
-           sum(IF(f.operating_date >= DATE '2026-04-04', f.usable_arrivals,   0)) AS usable_2,
-           sum(IF(f.operating_date >= DATE '2026-04-04', f.punctual_arrivals, 0)) AS punctual_2
+           sum(IF(f.operating_date <  DATE '2026-04-05', f.usable_arrivals,   0)) AS usable_1,
+           sum(IF(f.operating_date <  DATE '2026-04-05', f.punctual_arrivals, 0)) AS punctual_1,
+           sum(IF(f.operating_date >= DATE '2026-04-05', f.usable_arrivals,   0)) AS usable_2,
+           sum(IF(f.operating_date >= DATE '2026-04-05', f.punctual_arrivals, 0)) AS punctual_2
     FROM mscids_dwl_prod_gold.fact_punctuality_hourly f
     JOIN mscids_dwl_prod_gold.dim_municipality d
       ON d.municipality_sk = f.municipality_sk

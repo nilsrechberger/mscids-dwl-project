@@ -12,7 +12,7 @@
 -- are excluded; the hour is the scheduled arrival (else departure) hour, and
 -- events without any time (time_sk = -1) are excluded from the hourly views.
 -- Rush hours = dim_time.is_rush_hour (hours starting at 6, 7, 8, 16, 17, 18).
--- Period 2025-08-01 to 2026-12-06. Run each statement on its own; results were
+-- Period 2025-08-01 to 2026-12-07. Run each statement on its own; results were
 -- saved as CSV (file names in the comments).
 
 
