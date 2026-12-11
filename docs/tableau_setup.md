@@ -16,7 +16,7 @@ The HSLU account only has temporary SSO credentials. Tableau reads them from an 
 
 1. Open the SSO portal (`https://<portal>.awsapps.com/start`, the URL needs `/start`), choose the account and the role, then **Access keys**.
 2. Copy the **Option 2** block (profile with `aws_access_key_id`, `aws_secret_access_key`, `aws_session_token`) into `~/.aws/credentials`.
-3. The keys expire after a few hours. Repeat step 2 before every extract refresh.
+3. The keys expire after about one hour. Repeat step 2 right before every extract refresh; an expired key stops the refresh with an error.
 
 Never put keys into the repository, the workbook or a chat.
 
@@ -37,7 +37,10 @@ A file in the wrong folder is silently ignored (the Tableau log in `Logs` / `Pro
 AwsCredentialsProviderClass=com.simba.athena.amazonaws.auth.profile.ProfileCredentialsProvider
 AwsCredentialsProviderArguments=<profile name from ~/.aws/credentials>
 Workgroup=mscids-dwl-<environment>
+UseResultsetStreaming=1
 ```
+
+`UseResultsetStreaming=1` reads query results as a stream instead of page by page, which speeds up the extract refresh.
 
 A `SessionToken` property is not read by the 2.x driver; use the profile provider above.
 
@@ -56,17 +59,28 @@ Then choose the catalog `AwsDataCatalog` and the database `mscids_dwl_<environme
 
 ## 5. Data model
 
-Relationships (not joins), fact table in the centre:
+The workbook reads the two Gold marts for Tableau, not the hourly fact (see [`sql/gold/fact_tableau_marts.sql`](../sql/gold/fact_tableau_marts.sql) and decision D6 in [`gold_star_schema.md`](gold_star_schema.md)). A full extract of `fact_punctuality_hourly` took too long and failed when the credentials expired; the marts hold the same counts at a coarser grain.
+
+| Mart | Grain | Used by |
+|---|---|---|
+| `fact_punctuality_daily` | date × municipality × operator/mode (`time_sk` and `weather_sk` = −1) | BI1, BI4, BI5, Control punctuality |
+| `fact_punctuality_hour_weather` | date × hour × operator/mode × precipitation class, wind class, frost, snow (Swiss stops only) | BI2, BI3 |
+
+Relationships (not joins). Both marts are base tables of one data source and share the dimensions:
 
 | Left | Right | Key |
 |---|---|---|
-| `fact_punctuality_hourly` | `dim_date` | `date_sk` |
-| `fact_punctuality_hourly` | `dim_time` | `time_sk` |
-| `fact_punctuality_hourly` | `dim_municipality` | `municipality_sk` |
-| `fact_punctuality_hourly` | `dim_operator_mode` | `operator_mode_sk` |
-| `fact_punctuality_hourly` | `dim_weather` | `weather_sk` |
+| `fact_punctuality_daily` | `dim_date` | `date_sk` |
+| `fact_punctuality_daily` | `dim_time` | `time_sk` |
+| `fact_punctuality_daily` | `dim_municipality` | `municipality_sk` |
+| `fact_punctuality_daily` | `dim_operator_mode` | `operator_mode_sk` |
+| `fact_punctuality_hour_weather` | `dim_date` | `date_sk` |
+| `fact_punctuality_hour_weather` | `dim_time` | `time_sk` |
+| `fact_punctuality_hour_weather` | `dim_operator_mode` | `operator_mode_sk` |
 | `dim_municipality` | `Communes_G1` (shapefile) | `gdenr` = `GDENR` |
 | `dim_municipality` | `Districts_G1` (shapefile) | `district_number` = `BEZNR` |
+
+`dim_weather` is not in the data source: the weather classes are columns of `fact_punctuality_hour_weather`. In the workbook the daily mart still shows under its old object name `fact_punctuality_hourly`, because the table was swapped in the XML; the object points to `fact_punctuality_daily`.
 
 When adding the second shapefile, drop it between the existing boxes, not onto `Communes_G1`, otherwise Tableau creates a join.
 
@@ -87,11 +101,13 @@ When adding the second shapefile, drop it between the existing boxes, not onto `
 | Weekday | `STR([Day Of Week]) + " " + LEFT([Day Name], 3)` |
 | Domestic | `[Municipality Sk] <> -1` |
 | Domestic with hour | `[Municipality Sk] <> -1 AND [Time Sk] <> -1` |
-| Domestic with weather | `[Municipality Sk] <> -1 AND [Weather Sk] <> -1` |
+| Domestic with weather | `[Municipality Sk] <> -1 AND [Weather Sk] <> -1` (not used with the marts) |
+| Punctuality % (hourly) | `SUM([Punctual Arrivals (fact_punctuality_hour_weather)]) / SUM([Usable Arrivals (fact_punctuality_hour_weather)])` |
+| Avg. delay (s) (hourly) | `SUM([Sum Arrival Delay Seconds (fact_punctuality_hour_weather)]) / SUM([Usable Arrivals (fact_punctuality_hour_weather)])` |
 
-Ratios are always computed from summed counts, never averaged over rows. Every KPI sheet filters on one of the `Domestic` fields (stops abroad have `municipality_sk = -1`, see [`gold_star_schema.md`](gold_star_schema.md)).
+Ratios are always computed from summed counts, never averaged over rows. Sheets on the daily mart filter on `Domestic` (stops abroad have `municipality_sk = -1`, see [`gold_star_schema.md`](gold_star_schema.md)). The hour-weather mart holds Swiss stops only and uses the `(hourly)` fields; BI3 excludes the hour label `unknown`.
 
-Control value: **Control punctuality** must match the punctual share (`punctual / usable`) of the check query at the end of [`sql/gold/fact_punctuality_hourly.sql`](../sql/gold/fact_punctuality_hourly.sql).
+Control value: **Control punctuality** must match the punctual share (`punctual / usable`) of the totals check (step 5) in [`sql/gold/fact_tableau_marts.sql`](../sql/gold/fact_tableau_marts.sql).
 
 ## 7. Sheets and dashboards
 
@@ -113,12 +129,14 @@ Dashboards (1366 × 768): *Where is public transport late*, *When is public tran
 The workbook uses an extract, so the `.twbx` opens without AWS access.
 
 1. Refresh the credentials (step 2).
-2. **Data → fact_punctuality_hourly… → Extract → Refresh**.
-3. Save the workbook (`Cmd+S`).
+2. **Data → <data source> → Extract → Refresh**. The refresh only starts when a worksheet is open; after starting it on the data source page, click a worksheet tab. It takes a few minutes.
+3. Check the control value (section 6), then save the workbook (`Cmd+S`).
+
+When the marts are refilled in Athena (e.g. after the weather backfill), refresh the extract the same way.
 
 ## 9. Switching from test to prod
 
 1. `Workgroup=mscids-dwl-prod` in `athena.properties`.
 2. **Data → Edit Data Source**: S3 staging directory of the prod bucket, database `mscids_dwl_prod_gold`.
-3. If Tableau asks, replace the tables with the same-named prod tables; relationships and fields stay.
-4. Refresh the extract and compare the control value with the prod check query.
+3. If Tableau asks, replace the tables with the same-named prod tables; relationships and fields stay. Dragging a new table onto an existing one can break the relationships; if that happens, close without saving and replace the database name in the `.twb` instead (the `.twbx` is a zip with the `.twb` and the extract).
+4. Refresh the extract and compare the control value with the totals check of the marts on prod.
