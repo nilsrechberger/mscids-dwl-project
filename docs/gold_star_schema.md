@@ -254,7 +254,7 @@ Checks run in Athena (prod, Silver) on 2026-12-03.
 | D3 | Early arrivals in average delay | Decided: report both, raw average and average with early arrivals set to 0 (`sum_positive_delay_seconds`) |
 | D4 | RQ4 KR2 (GTFS-RT vs. transport.opendata.ch) | Decided: redefined as a quality measure on the Ist-Daten (see below); the legacy loaders `gtfs_rt` and `transport` are no longer needed for the analysis |
 | D5 | Grain of the aggregate | Decided 2026-12-04: date × hour × municipality × operator/mode × weather hour (~34 M rows in total) with the shrunken dimension `dim_operator_mode`; per line would be ~106 M rows |
-| D6 | Tableau connection | Decided: Tableau Desktop (student licence) with an **extract** from the Gold tables via the Athena connector (JDBC driver). Reasons: stable demo in the final presentation (no Athena queue, works offline), fast filters, no Athena cost per click. Tableau Public cannot connect to Athena ; from 2026-12-08 the extract reads two smaller marts (`sql/gold/fact_tableau_marts.sql`): `fact_punctuality_daily` (date × municipality × operator/mode, 1.85 M rows) and `fact_punctuality_hour_weather` (date × hour × operator/mode × weather classes, Swiss stops, 1.98 M rows). The full `fact_punctuality_hourly` (32.5 M rows) plus `dim_weather` (19 M rows) took about an hour over JDBC, longer than the temporary SSO keys last |
+| D6 | Tableau connection | Decided: Tableau Desktop (student licence) with an **extract** from the Gold tables via the Athena connector (JDBC driver). Reasons: stable demo in the final presentation (no Athena queue, works offline), fast filters, no Athena cost per click. Tableau Public cannot connect to Athena ; from 2026-12-08 the extract reads two smaller marts (`sql/gold/fact_tableau_marts.sql`): `fact_punctuality_daily` (date × municipality × operator/mode, 1.85 M rows) and `fact_punctuality_hour_weather` (date × hour × operator/mode × weather classes, Swiss stops, 2.12 M rows). The full `fact_punctuality_hourly` (32.5 M rows) plus `dim_weather` (19 M rows) took about an hour over JDBC, longer than the temporary SSO keys last |
 | D7 | Municipality assignment | Decided: constant territory 2026 via the latest atlas version (4.3); inform Timo |
 | D8 | District level | Decided: included (4.3) |
 
@@ -311,10 +311,20 @@ Loaded in six date ranges (2025-08..10, 2025-11..2026-01, 2026-02..04, 2026-05..
 
 Share abroad is now 1.9–2.2 % in every month (before: 5–9 % in 2025-08..10). Swiss events without weather: about 0.01 % per month where Silver has weather (Cama, Busswil bei Melchnau; plus the repeated October hour and trips after midnight on the last day before a weather gap). One range of `fact_stop_event` scanned about 1.3 GB and took about 40 s.
 
-**Second pass after the weather backfill** (August to October 2026; check whether 2026-11-01..20 is covered too):
+**Second pass after the weather backfill** (done 2026-12-13, see below; plan as written on 2026-12-08):
 1. `dim_weather`: `DELETE` and `INSERT` (keys are a hash of municipality and UTC hour, so existing fact rows stay valid).
 2. `fact_stop_event` and `fact_punctuality_hourly` for the ranges 2026-08-01..2026-10-31 and 2026-11-01..**2026-12-07** (keep the end date, so the analysis period of RQ2–RQ4 does not change).
 3. Checks as above; Swiss events without weather about 0.01 % in every month.
 4. Run RQ1 (`sql/analysis/rq1_weather.sql`, `scripts/rq1_regression.py`) and refresh the Tableau extract.
+
+**Second pass 2026-12-13.** The weather backfill finished on 2026-12-11; Silver weather covers every month from 2025-08 with 2,071 points. Steps: `dim_weather` (DELETE and INSERT), both facts for 2026-08-01..2026-10-31 and 2026-11-01..2026-12-07, and 2026-07-31 (on 2026-12-08 the last hours of this day had no weather yet: 42,293 Swiss events), then both Tableau marts.
+
+| Table | Rows after the second pass |
+|---|---|
+| `dim_weather` | 24,802,297 (2,071 points, Silver weather 2025-08-01 to 2026-12-12; 8,284 repeated local hours of the two October clock changes) |
+| `fact_stop_event` | 1,171,516,379 (unchanged); 1.9–2.2 % abroad, Swiss events without weather 0.013 % per month (October 0.04 %, repeated hour) |
+| `fact_punctuality_hourly` | 32,535,891 (36.0 events per row, totals equal `fact_stop_event`, 86.5 % punctual incl. abroad) |
+| `fact_punctuality_daily` | 1,850,268 (totals equal `fact_punctuality_hourly`) |
+| `fact_punctuality_hour_weather` | 2,115,757, of which 2,096,796 with weather (Swiss totals equal `fact_punctuality_hourly`) |
 
 **Not yet automated:** new days are not loaded into Gold automatically. Until a Gold state machine exists (handover section 6), reload the latest range before an analysis.

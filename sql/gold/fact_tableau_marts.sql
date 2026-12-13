@@ -5,11 +5,11 @@
 -- driver delivers about 0.6 M rows per minute, so a full extract takes about
 -- 55 minutes, longer than the temporary SSO keys last. No sheet needs hour and
 -- municipality at the same time, so the two marts drop one of them each
--- (row counts in prod, 2026-12-08):
+-- (row counts in prod, 2026-12-13):
 --   fact_punctuality_daily         date x municipality x operator/mode   1.85 M
 --   fact_punctuality_hour_weather  date x hour x operator/mode x weather
---                                  classes, Swiss stops only            2.29 M
--- Together about 4.1 M rows, an extract of a few minutes.
+--                                  classes, Swiss stops only            2.12 M
+-- Together about 4.0 M rows, an extract of a few minutes.
 --
 -- fact_punctuality_daily keeps exactly the columns of fact_punctuality_hourly
 -- (time_sk and weather_sk are -1), so the Tableau data source only needs the

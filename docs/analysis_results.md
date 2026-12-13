@@ -2,9 +2,74 @@
 
 Results of the research questions on the prod Gold layer (`mscids_dwl_prod_gold`, see [gold_star_schema.md](gold_star_schema.md)). The queries are in [`sql/analysis/`](../sql/analysis); the result tables were saved as CSV outside the repository (project folder `analysis/`).
 
-> **Note (2026-12-08):** RQ2–RQ4 were run again after the full Gold rebuild of 2026-12-08 (stop key fix for the SLOID in the BPUIC field and dedup, see RQ4). The conclusions did not change; most figures moved by less than 0.1. RQ1 follows when the weather backfill (August to November 2026) is in Gold.
+> **Note (2026-12-08):** RQ2–RQ4 were run again after the full Gold rebuild of 2026-12-08 (stop key fix for the SLOID in the BPUIC field and dedup, see RQ4). The conclusions did not change; most figures moved by less than 0.1.
+>
+> **Note (2026-12-13):** RQ1 was run on prod after the weather backfill (August to November 2026) and the second Gold pass (`dim_weather`, both facts for 2026-08-01..2026-12-07 and 2026-07-31). The period and the figures of RQ2–RQ4 did not change.
 
 **Data basis for all results:** operating days 2025-08-01 to 2026-12-07 (494 days), 1,171,516,379 stop events in `fact_stop_event` after the rebuild. Stops abroad (`municipality_sk = -1`) are excluded from every KPI. Punctual = arrival less than 180 s late among the arrivals with a usable, measured delay; early arrivals count as punctual. Average delay is given raw and with early arrivals set to 0 (D3).
+
+## RQ1 – Weather and punctuality
+
+**Question:** Does bad weather make public transport less punctual, and by how much?
+**Queries:** [`sql/analysis/rq1_weather.sql`](../sql/analysis/rq1_weather.sql) (queries 1–5, run 2026-12-13 on prod) and [`scripts/rq1_regression.py`](../scripts/rq1_regression.py) on the export of query 5.
+
+**Coverage:** 99.97–99.99 % of the usable Swiss arrivals have weather in every month (`rq1_weather_coverage.csv`). The rest are Cama and Busswil bei Melchnau (no weather point), the repeated hour of the October clock change and, most likely, the first local hour of 2025-08-01 (August 2025 has 743 instead of 744 weather hours).
+
+### Descriptive: punctuality per weather class
+
+Pooled over 1.0 billion usable arrivals (`rq1_weather_classes.csv`; same figures as BI2 in Tableau):
+
+| Variable | Class | Share of arrivals | Punctuality | Avg. delay |
+|---|---|---|---|---|
+| Precipitation | dry (< 0.1 mm/h) | 79.4 % | 86.8 % | 85.5 s |
+| | light (0.1–1 mm/h) | 16.0 % | 86.1 % | 89.2 s |
+| | rain (≥ 1 mm/h) | 4.7 % | 84.8 % | 95.0 s |
+| Wind (mean, 10 m) | calm (< 10 km/h) | 80.2 % | 86.7 % | 86.4 s |
+| | moderate (10–20 km/h) | 17.3 % | 86.6 % | 86.8 s |
+| | windy (≥ 20 km/h) | 2.6 % | 85.5 % | 89.8 s |
+| Snowfall | yes | 1.6 % | 85.9 % | 91.5 s |
+| Frost (< 0 °C) | yes | 5.8 % | 89.9 % | 73.9 s |
+
+These figures are not controlled for place, hour or mode (rain is more frequent in the mountains and the south, frost at night and in winter).
+
+### KR1 – Rainy vs. dry hours within the same municipality
+
+Per municipality (and per mode) the average delay in rainy hours minus that in dry hours, then the mean over the municipalities with a 95 % CI; at least 100 usable arrivals in rainy and in dry hours (`rq1_rain_vs_dry.csv`). Differences between places cancel out.
+
+| Mode | Municipalities | Difference (95 % CI) | Punctuality | Municipalities with rain worse |
+|---|---|---|---|---|
+| All modes | 2,043 | **+9.5 s (9.0 to 10.0)** | −2.03 pp | 88.4 % |
+| Bus | 1,923 | +7.8 s (7.3 to 8.4) | −1.75 pp | 84.6 % |
+| Train | 862 | +20.5 s (19.8 to 21.3) | −3.80 pp | 96.3 % |
+| Tram | 56 | +8.9 s (7.7 to 10.2) | −1.83 pp | 94.6 % |
+
+Metro, rack railway and boat have too few municipalities for a statement. By hour (`rq1_rain_by_hour.csv`), the rain effect is largest in the morning rush (07:00 +23.5 s, 08:00 +29.8 s) and in the evening rush (17:00 +14.5 s, 18:00 +17.7 s), and close to zero at midday.
+
+**Status:** reached. Rainy hours are clearly and significantly worse, for trains more than twice as much as for buses.
+
+### KR2 – Regression
+
+Weighted least squares of the average delay of a cell (operating date × hour × municipality × mode), weights = usable arrivals, standard errors clustered by municipality. Fixed 5 % sample of date × hour × municipality: 1,260,997 cells, 49.5 M usable arrivals, 2,051 municipalities, 494 days (`rq1_regression.csv`, `rq1_regression_summary.txt`). Controls: hour, weekday and mode (M2 adds snowfall and canton).
+
+| Model | Term | Effect | 95 % CI | p |
+|---|---|---|---|---|
+| M1 | precipitation, per mm/h | +4.6 s | 3.5 to 5.7 | < 0.001 |
+| M1 | wind speed, per 10 km/h | −3.8 s | −7.5 to −0.1 | 0.04 |
+| M1 | frost | −6.2 s | −8.2 to −4.1 | < 0.001 |
+| M2 | precipitation, per mm/h | +3.9 s | 2.9 to 4.9 | < 0.001 |
+| M2 | snowfall, per cm/h | +12.9 s | −5.0 to 30.8 | 0.16 |
+| M3 | light rain vs. dry | +3.0 s | 1.0 to 5.0 | 0.004 |
+| M3 | **rain vs. dry** | **+9.8 s** | 8.1 to 11.6 | < 0.001 |
+| M3 | moderate wind vs. calm | −4.4 s | −7.7 to −1.2 | 0.007 |
+| M3 | windy vs. calm | −3.0 s | −11.4 to 5.3 | 0.48 |
+
+R² is 0.125 (M1, M3) and 0.154 (M2): the models explain a small part of the variation of delays; weather is one factor among many.
+
+**Interpretation.** Rain increases the average delay by about 10 s per arrival after controlling for hour, weekday and mode, the same size as the within-municipality comparison of KR1. Wind has no practically relevant effect (small and partly negative; strong wind not significant). Snowfall points in the expected direction but is not significant, because snow hours are rare. Frost hours are about 6 s *less* delayed even within the same hour, so the time of day does not explain this; a seasonal effect (frost days fall in winter, the model has no month control) is a possible but untested explanation.
+
+**Comparison:** the weekday rush hour adds 23.0 s (RQ3), rain about 10 s. Weather matters, but less than the time of day.
+
+**Status:** reached.
 
 ## RQ2 – Least punctual municipalities and stability over time
 
